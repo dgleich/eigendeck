@@ -1,0 +1,1576 @@
+{
+  "generatedAt": "2026-12-04T20:07:22Z",
+  "gitRef": "0e4b2b1",
+  "gitDescribe": "v26.10.20-25-g0e4b2b1",
+  "reps": 3,
+  "env": "headless WebKitGTK 2.50.6-1~deb12u2 / xvfb / software-GL (aarch64)",
+  "note": "Env-relative ms (headless rig). Compare within one machine / across builds, not as absolute perf. See docs/perf-report.md.",
+  "decks": {
+    "intro-slide": {
+      "slides": 2,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1022,
+          "mean": 1026.7,
+          "stdev": 14.3,
+          "min": 1012,
+          "max": 1046,
+          "reps": [
+            1046,
+            1012,
+            1022
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 3,
+          "mean": 3,
+          "stdev": 0.8,
+          "min": 2,
+          "max": 4,
+          "reps": [
+            3,
+            2,
+            4
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 4,
+          "mean": 4,
+          "stdev": 0.8,
+          "min": 3,
+          "max": 5,
+          "reps": [
+            5,
+            3,
+            4
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 11,
+          "mean": 11,
+          "stdev": 2.4,
+          "min": 8,
+          "max": 14,
+          "reps": [
+            14,
+            8,
+            11
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 17,
+          "mean": 17,
+          "stdev": 0,
+          "min": 17,
+          "max": 17,
+          "reps": [
+            17,
+            17,
+            17
+          ]
+        },
+        "addText": {
+          "median": 33,
+          "mean": 33.3,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            33,
+            33,
+            34
+          ]
+        },
+        "addImage": {
+          "median": 33,
+          "mean": 33.3,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            34,
+            33,
+            33
+          ]
+        },
+        "moveElements": {
+          "median": 33,
+          "mean": 33.3,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            33,
+            33,
+            34
+          ]
+        },
+        "addSlide": {
+          "median": 34,
+          "mean": 33.7,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            34,
+            34,
+            33
+          ]
+        },
+        "undoRedo": {
+          "median": 67,
+          "mean": 67,
+          "stdev": 0.8,
+          "min": 66,
+          "max": 68,
+          "reps": [
+            67,
+            68,
+            66
+          ]
+        },
+        "enterPresent": {
+          "median": 15,
+          "mean": 14.7,
+          "stdev": 0.5,
+          "min": 14,
+          "max": 15,
+          "reps": [
+            14,
+            15,
+            15
+          ]
+        },
+        "presentAdvance": {
+          "median": 17,
+          "mean": 22.3,
+          "stdev": 7.5,
+          "min": 17,
+          "max": 33,
+          "reps": [
+            33,
+            17,
+            17
+          ]
+        },
+        "presentPrev": {
+          "median": 18,
+          "mean": 17.7,
+          "stdev": 0.5,
+          "min": 17,
+          "max": 18,
+          "reps": [
+            17,
+            18,
+            18
+          ]
+        },
+        "exitPresent": {
+          "median": 32,
+          "mean": 32.3,
+          "stdev": 1.2,
+          "min": 31,
+          "max": 34,
+          "reps": [
+            34,
+            31,
+            32
+          ]
+        }
+      }
+    },
+    "graph-explorer": {
+      "slides": 4,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1014,
+          "mean": 1000.3,
+          "stdev": 26,
+          "min": 964,
+          "max": 1023,
+          "reps": [
+            964,
+            1014,
+            1023
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 5,
+          "mean": 4.3,
+          "stdev": 0.9,
+          "min": 3,
+          "max": 5,
+          "reps": [
+            5,
+            3,
+            5
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 3,
+          "mean": 3.3,
+          "stdev": 1.2,
+          "min": 2,
+          "max": 5,
+          "reps": [
+            5,
+            2,
+            3
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 11,
+          "mean": 11,
+          "stdev": 2.4,
+          "min": 8,
+          "max": 14,
+          "reps": [
+            14,
+            8,
+            11
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 55,
+          "mean": 54.7,
+          "stdev": 0.5,
+          "min": 54,
+          "max": 55,
+          "reps": [
+            54,
+            55,
+            55
+          ]
+        },
+        "addText": {
+          "median": 34,
+          "mean": 34.7,
+          "stdev": 1.7,
+          "min": 33,
+          "max": 37,
+          "reps": [
+            33,
+            37,
+            34
+          ]
+        },
+        "addImage": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "moveElements": {
+          "median": 32,
+          "mean": 32.3,
+          "stdev": 0.5,
+          "min": 32,
+          "max": 33,
+          "reps": [
+            33,
+            32,
+            32
+          ]
+        },
+        "addSlide": {
+          "median": 17,
+          "mean": 17.3,
+          "stdev": 0.5,
+          "min": 17,
+          "max": 18,
+          "reps": [
+            18,
+            17,
+            17
+          ]
+        },
+        "undoRedo": {
+          "median": 67,
+          "mean": 66.7,
+          "stdev": 0.5,
+          "min": 66,
+          "max": 67,
+          "reps": [
+            66,
+            67,
+            67
+          ]
+        },
+        "enterPresent": {
+          "median": 16,
+          "mean": 16,
+          "stdev": 0,
+          "min": 16,
+          "max": 16,
+          "reps": [
+            16,
+            16,
+            16
+          ]
+        },
+        "presentAdvance": {
+          "median": 56,
+          "mean": 56.7,
+          "stdev": 1.7,
+          "min": 55,
+          "max": 59,
+          "reps": [
+            59,
+            56,
+            55
+          ]
+        },
+        "presentPrev": {
+          "median": 32,
+          "mean": 27.7,
+          "stdev": 6.8,
+          "min": 18,
+          "max": 33,
+          "reps": [
+            32,
+            33,
+            18
+          ]
+        },
+        "exitPresent": {
+          "median": 32,
+          "mean": 31.7,
+          "stdev": 3.7,
+          "min": 27,
+          "max": 36,
+          "reps": [
+            27,
+            32,
+            36
+          ]
+        }
+      }
+    },
+    "welcome": {
+      "slides": 24,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1021,
+          "mean": 1065.3,
+          "stdev": 64.8,
+          "min": 1018,
+          "max": 1157,
+          "reps": [
+            1157,
+            1021,
+            1018
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 93,
+          "mean": 102.3,
+          "stdev": 28.5,
+          "min": 73,
+          "max": 141,
+          "reps": [
+            141,
+            73,
+            93
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 19,
+          "mean": 19,
+          "stdev": 7.3,
+          "min": 10,
+          "max": 28,
+          "reps": [
+            10,
+            28,
+            19
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 245,
+          "mean": 244,
+          "stdev": 4.5,
+          "min": 238,
+          "max": 249,
+          "reps": [
+            249,
+            238,
+            245
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 70,
+          "mean": 69.7,
+          "stdev": 1.2,
+          "min": 68,
+          "max": 71,
+          "reps": [
+            71,
+            70,
+            68
+          ]
+        },
+        "addText": {
+          "median": 80,
+          "mean": 82.7,
+          "stdev": 6,
+          "min": 77,
+          "max": 91,
+          "reps": [
+            91,
+            77,
+            80
+          ]
+        },
+        "addImage": {
+          "median": 78,
+          "mean": 78.3,
+          "stdev": 3.7,
+          "min": 74,
+          "max": 83,
+          "reps": [
+            83,
+            74,
+            78
+          ]
+        },
+        "moveElements": {
+          "median": 87,
+          "mean": 87.7,
+          "stdev": 2.5,
+          "min": 85,
+          "max": 91,
+          "reps": [
+            87,
+            91,
+            85
+          ]
+        },
+        "addSlide": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "undoRedo": {
+          "median": 66,
+          "mean": 71.7,
+          "stdev": 8,
+          "min": 66,
+          "max": 83,
+          "reps": [
+            66,
+            83,
+            66
+          ]
+        },
+        "enterPresent": {
+          "median": 16,
+          "mean": 18,
+          "stdev": 2.8,
+          "min": 16,
+          "max": 22,
+          "reps": [
+            16,
+            22,
+            16
+          ]
+        },
+        "presentAdvance": {
+          "median": 60,
+          "mean": 59,
+          "stdev": 4.5,
+          "min": 53,
+          "max": 64,
+          "reps": [
+            60,
+            64,
+            53
+          ]
+        },
+        "presentPrev": {
+          "median": 63,
+          "mean": 60.7,
+          "stdev": 6.3,
+          "min": 52,
+          "max": 67,
+          "reps": [
+            67,
+            52,
+            63
+          ]
+        },
+        "exitPresent": {
+          "median": 43,
+          "mean": 44.7,
+          "stdev": 2.4,
+          "min": 43,
+          "max": 48,
+          "reps": [
+            43,
+            48,
+            43
+          ]
+        }
+      }
+    },
+    "magnetic-powers": {
+      "slides": 45,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 935,
+          "mean": 950.7,
+          "stdev": 28,
+          "min": 927,
+          "max": 990,
+          "reps": [
+            990,
+            935,
+            927
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 4,
+          "mean": 5.7,
+          "stdev": 3.1,
+          "min": 3,
+          "max": 10,
+          "reps": [
+            10,
+            4,
+            3
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 4,
+          "mean": 4,
+          "stdev": 0.8,
+          "min": 3,
+          "max": 5,
+          "reps": [
+            4,
+            5,
+            3
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 11,
+          "mean": 12.3,
+          "stdev": 3.4,
+          "min": 9,
+          "max": 17,
+          "reps": [
+            17,
+            11,
+            9
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 82,
+          "mean": 82,
+          "stdev": 0.8,
+          "min": 81,
+          "max": 83,
+          "reps": [
+            82,
+            81,
+            83
+          ]
+        },
+        "addText": {
+          "median": 49,
+          "mean": 49,
+          "stdev": 0,
+          "min": 49,
+          "max": 49,
+          "reps": [
+            49,
+            49,
+            49
+          ]
+        },
+        "addImage": {
+          "median": 49,
+          "mean": 49.3,
+          "stdev": 0.5,
+          "min": 49,
+          "max": 50,
+          "reps": [
+            49,
+            49,
+            50
+          ]
+        },
+        "moveElements": {
+          "median": 50,
+          "mean": 49.7,
+          "stdev": 0.5,
+          "min": 49,
+          "max": 50,
+          "reps": [
+            50,
+            49,
+            50
+          ]
+        },
+        "addSlide": {
+          "median": 50,
+          "mean": 49.7,
+          "stdev": 0.5,
+          "min": 49,
+          "max": 50,
+          "reps": [
+            50,
+            49,
+            50
+          ]
+        },
+        "undoRedo": {
+          "median": 99,
+          "mean": 99.3,
+          "stdev": 0.5,
+          "min": 99,
+          "max": 100,
+          "reps": [
+            99,
+            99,
+            100
+          ]
+        },
+        "enterPresent": {
+          "median": 17,
+          "mean": 17,
+          "stdev": 0,
+          "min": 17,
+          "max": 17,
+          "reps": [
+            17,
+            17,
+            17
+          ]
+        },
+        "presentAdvance": {
+          "median": 40,
+          "mean": 41,
+          "stdev": 2.9,
+          "min": 38,
+          "max": 45,
+          "reps": [
+            45,
+            40,
+            38
+          ]
+        },
+        "presentPrev": {
+          "median": 25,
+          "mean": 26,
+          "stdev": 2.2,
+          "min": 24,
+          "max": 29,
+          "reps": [
+            24,
+            25,
+            29
+          ]
+        },
+        "exitPresent": {
+          "median": 68,
+          "mean": 70.3,
+          "stdev": 4.8,
+          "min": 66,
+          "max": 77,
+          "reps": [
+            66,
+            77,
+            68
+          ]
+        }
+      }
+    },
+    "local-networks": {
+      "slides": 44,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 955,
+          "mean": 966.7,
+          "stdev": 37.3,
+          "min": 928,
+          "max": 1017,
+          "reps": [
+            955,
+            928,
+            1017
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 3,
+          "mean": 3.3,
+          "stdev": 0.5,
+          "min": 3,
+          "max": 4,
+          "reps": [
+            4,
+            3,
+            3
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 4,
+          "mean": 3.7,
+          "stdev": 0.5,
+          "min": 3,
+          "max": 4,
+          "reps": [
+            4,
+            3,
+            4
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 10,
+          "mean": 10,
+          "stdev": 1.6,
+          "min": 8,
+          "max": 12,
+          "reps": [
+            12,
+            8,
+            10
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 73,
+          "mean": 72.7,
+          "stdev": 1.2,
+          "min": 71,
+          "max": 74,
+          "reps": [
+            74,
+            71,
+            73
+          ]
+        },
+        "addText": {
+          "median": 33,
+          "mean": 33.3,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            33,
+            33,
+            34
+          ]
+        },
+        "addImage": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "moveElements": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "addSlide": {
+          "median": 33,
+          "mean": 34,
+          "stdev": 1.4,
+          "min": 33,
+          "max": 36,
+          "reps": [
+            33,
+            33,
+            36
+          ]
+        },
+        "undoRedo": {
+          "median": 141,
+          "mean": 140,
+          "stdev": 2.9,
+          "min": 136,
+          "max": 143,
+          "reps": [
+            141,
+            136,
+            143
+          ]
+        },
+        "enterPresent": {
+          "median": 47,
+          "mean": 46,
+          "stdev": 2.2,
+          "min": 43,
+          "max": 48,
+          "reps": [
+            48,
+            47,
+            43
+          ]
+        },
+        "presentAdvance": {
+          "median": 59,
+          "mean": 63.7,
+          "stdev": 11.1,
+          "min": 53,
+          "max": 79,
+          "reps": [
+            59,
+            79,
+            53
+          ]
+        },
+        "presentPrev": {
+          "median": 73,
+          "mean": 68.3,
+          "stdev": 10.3,
+          "min": 54,
+          "max": 78,
+          "reps": [
+            78,
+            73,
+            54
+          ]
+        },
+        "exitPresent": {
+          "median": 84,
+          "mean": 86.7,
+          "stdev": 5.2,
+          "min": 82,
+          "max": 94,
+          "reps": [
+            94,
+            82,
+            84
+          ]
+        }
+      }
+    },
+    "frontend-slides": {
+      "slides": 6,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1140,
+          "mean": 1144.3,
+          "stdev": 13,
+          "min": 1131,
+          "max": 1162,
+          "reps": [
+            1140,
+            1131,
+            1162
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 344,
+          "mean": 345.7,
+          "stdev": 10.3,
+          "min": 334,
+          "max": 359,
+          "reps": [
+            334,
+            344,
+            359
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 348,
+          "mean": 404.3,
+          "stdev": 96.4,
+          "min": 325,
+          "max": 540,
+          "reps": [
+            348,
+            325,
+            540
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 1012,
+          "mean": 1142,
+          "stdev": 193.8,
+          "min": 998,
+          "max": 1416,
+          "reps": [
+            1012,
+            998,
+            1416
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 238,
+          "mean": 244.3,
+          "stdev": 11.1,
+          "min": 235,
+          "max": 260,
+          "reps": [
+            235,
+            238,
+            260
+          ]
+        },
+        "addText": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "addImage": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "moveElements": {
+          "median": 32,
+          "mean": 32,
+          "stdev": 0,
+          "min": 32,
+          "max": 32,
+          "reps": [
+            32,
+            32,
+            32
+          ]
+        },
+        "addSlide": {
+          "median": 33,
+          "mean": 32.7,
+          "stdev": 0.5,
+          "min": 32,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            32
+          ]
+        },
+        "undoRedo": {
+          "median": 66,
+          "mean": 66,
+          "stdev": 0,
+          "min": 66,
+          "max": 66,
+          "reps": [
+            66,
+            66,
+            66
+          ]
+        },
+        "enterPresent": {
+          "median": 138,
+          "mean": 138.3,
+          "stdev": 2.1,
+          "min": 136,
+          "max": 141,
+          "reps": [
+            136,
+            138,
+            141
+          ]
+        },
+        "presentAdvance": {
+          "median": 17,
+          "mean": 17,
+          "stdev": 0,
+          "min": 17,
+          "max": 17,
+          "reps": [
+            17,
+            17,
+            17
+          ]
+        },
+        "presentPrev": {
+          "median": 16,
+          "mean": 16,
+          "stdev": 0,
+          "min": 16,
+          "max": 16,
+          "reps": [
+            16,
+            16,
+            16
+          ]
+        },
+        "exitPresent": {
+          "median": 177,
+          "mean": 176.7,
+          "stdev": 2.9,
+          "min": 173,
+          "max": 180,
+          "reps": [
+            173,
+            177,
+            180
+          ]
+        }
+      }
+    },
+    "showcase": {
+      "slides": 16,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1124,
+          "mean": 1103.3,
+          "stdev": 48,
+          "min": 1037,
+          "max": 1149,
+          "reps": [
+            1149,
+            1037,
+            1124
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 85,
+          "mean": 86,
+          "stdev": 8.6,
+          "min": 76,
+          "max": 97,
+          "reps": [
+            97,
+            76,
+            85
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 14,
+          "mean": 16.3,
+          "stdev": 3.3,
+          "min": 14,
+          "max": 21,
+          "reps": [
+            14,
+            21,
+            14
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 144,
+          "mean": 149.3,
+          "stdev": 24,
+          "min": 123,
+          "max": 181,
+          "reps": [
+            144,
+            181,
+            123
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 75,
+          "mean": 75,
+          "stdev": 0,
+          "min": 75,
+          "max": 75,
+          "reps": [
+            75,
+            75,
+            75
+          ]
+        },
+        "addText": {
+          "median": 69,
+          "mean": 68,
+          "stdev": 1.4,
+          "min": 66,
+          "max": 69,
+          "reps": [
+            69,
+            69,
+            66
+          ]
+        },
+        "addImage": {
+          "median": 75,
+          "mean": 74.7,
+          "stdev": 2.1,
+          "min": 72,
+          "max": 77,
+          "reps": [
+            77,
+            75,
+            72
+          ]
+        },
+        "moveElements": {
+          "median": 81,
+          "mean": 80.7,
+          "stdev": 4.5,
+          "min": 75,
+          "max": 86,
+          "reps": [
+            86,
+            81,
+            75
+          ]
+        },
+        "addSlide": {
+          "median": 73,
+          "mean": 80,
+          "stdev": 11.3,
+          "min": 71,
+          "max": 96,
+          "reps": [
+            96,
+            71,
+            73
+          ]
+        },
+        "undoRedo": {
+          "median": 140,
+          "mean": 145.7,
+          "stdev": 12.5,
+          "min": 134,
+          "max": 163,
+          "reps": [
+            163,
+            134,
+            140
+          ]
+        },
+        "enterPresent": {
+          "median": 68,
+          "mean": 64.3,
+          "stdev": 8.2,
+          "min": 53,
+          "max": 72,
+          "reps": [
+            72,
+            68,
+            53
+          ]
+        },
+        "presentAdvance": {
+          "median": 78,
+          "mean": 80,
+          "stdev": 4.3,
+          "min": 76,
+          "max": 86,
+          "reps": [
+            86,
+            78,
+            76
+          ]
+        },
+        "presentPrev": {
+          "median": 84,
+          "mean": 80.3,
+          "stdev": 14.5,
+          "min": 61,
+          "max": 96,
+          "reps": [
+            84,
+            96,
+            61
+          ]
+        },
+        "exitPresent": {
+          "median": 96,
+          "mean": 97,
+          "stdev": 3.7,
+          "min": 93,
+          "max": 102,
+          "reps": [
+            93,
+            102,
+            96
+          ]
+        }
+      }
+    },
+    "perf-medium": {
+      "slides": 4,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1019,
+          "mean": 1027,
+          "stdev": 12,
+          "min": 1018,
+          "max": 1044,
+          "reps": [
+            1044,
+            1019,
+            1018
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 5,
+          "mean": 5,
+          "stdev": 0.8,
+          "min": 4,
+          "max": 6,
+          "reps": [
+            4,
+            5,
+            6
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 4,
+          "mean": 4,
+          "stdev": 0.8,
+          "min": 3,
+          "max": 5,
+          "reps": [
+            4,
+            3,
+            5
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 12,
+          "mean": 12.3,
+          "stdev": 1.2,
+          "min": 11,
+          "max": 14,
+          "reps": [
+            12,
+            11,
+            14
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 27,
+          "mean": 28,
+          "stdev": 3.7,
+          "min": 24,
+          "max": 33,
+          "reps": [
+            27,
+            24,
+            33
+          ]
+        },
+        "addText": {
+          "median": 34,
+          "mean": 33.7,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            34,
+            33,
+            34
+          ]
+        },
+        "addImage": {
+          "median": 34,
+          "mean": 33.7,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            34,
+            33,
+            34
+          ]
+        },
+        "moveElements": {
+          "median": 33,
+          "mean": 33.3,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            33,
+            33,
+            34
+          ]
+        },
+        "addSlide": {
+          "median": 32,
+          "mean": 28.3,
+          "stdev": 5.9,
+          "min": 20,
+          "max": 33,
+          "reps": [
+            33,
+            32,
+            20
+          ]
+        },
+        "undoRedo": {
+          "median": 67,
+          "mean": 67.3,
+          "stdev": 0.5,
+          "min": 67,
+          "max": 68,
+          "reps": [
+            67,
+            67,
+            68
+          ]
+        },
+        "enterPresent": {
+          "median": 16,
+          "mean": 16.3,
+          "stdev": 0.5,
+          "min": 16,
+          "max": 17,
+          "reps": [
+            16,
+            17,
+            16
+          ]
+        },
+        "presentAdvance": {
+          "median": 17,
+          "mean": 17,
+          "stdev": 0,
+          "min": 17,
+          "max": 17,
+          "reps": [
+            17,
+            17,
+            17
+          ]
+        },
+        "presentPrev": {
+          "median": 17,
+          "mean": 16.7,
+          "stdev": 0.5,
+          "min": 16,
+          "max": 17,
+          "reps": [
+            17,
+            16,
+            17
+          ]
+        },
+        "exitPresent": {
+          "median": 25,
+          "mean": 26.7,
+          "stdev": 2.4,
+          "min": 25,
+          "max": 30,
+          "reps": [
+            25,
+            30,
+            25
+          ]
+        }
+      }
+    },
+    "perf-stress-20mp": {
+      "slides": 7,
+      "reps": 3,
+      "activities": {
+        "openToSeam": {
+          "median": 1025,
+          "mean": 1027,
+          "stdev": 10.7,
+          "min": 1015,
+          "max": 1041,
+          "reps": [
+            1041,
+            1025,
+            1015
+          ]
+        },
+        "seamToFirstRender": {
+          "median": 4,
+          "mean": 4,
+          "stdev": 0.8,
+          "min": 3,
+          "max": 5,
+          "reps": [
+            3,
+            4,
+            5
+          ]
+        },
+        "thumbnailsBuild": {
+          "median": 4,
+          "mean": 4,
+          "stdev": 0.8,
+          "min": 3,
+          "max": 5,
+          "reps": [
+            5,
+            4,
+            3
+          ]
+        },
+        "seamToThumbnails": {
+          "median": 11,
+          "mean": 11.3,
+          "stdev": 0.5,
+          "min": 11,
+          "max": 12,
+          "reps": [
+            11,
+            11,
+            12
+          ]
+        },
+        "rapidSlideNav": {
+          "median": 62,
+          "mean": 58.7,
+          "stdev": 8.5,
+          "min": 47,
+          "max": 67,
+          "reps": [
+            47,
+            62,
+            67
+          ]
+        },
+        "addText": {
+          "median": 33,
+          "mean": 33.3,
+          "stdev": 0.5,
+          "min": 33,
+          "max": 34,
+          "reps": [
+            33,
+            33,
+            34
+          ]
+        },
+        "addImage": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "moveElements": {
+          "median": 33,
+          "mean": 33,
+          "stdev": 0,
+          "min": 33,
+          "max": 33,
+          "reps": [
+            33,
+            33,
+            33
+          ]
+        },
+        "addSlide": {
+          "median": 18,
+          "mean": 18.3,
+          "stdev": 1.2,
+          "min": 17,
+          "max": 20,
+          "reps": [
+            20,
+            17,
+            18
+          ]
+        },
+        "undoRedo": {
+          "median": 68,
+          "mean": 68,
+          "stdev": 0.8,
+          "min": 67,
+          "max": 69,
+          "reps": [
+            69,
+            68,
+            67
+          ]
+        },
+        "enterPresent": {
+          "median": 16,
+          "mean": 17.3,
+          "stdev": 2.6,
+          "min": 15,
+          "max": 21,
+          "reps": [
+            21,
+            15,
+            16
+          ]
+        },
+        "presentAdvance": {
+          "median": 17,
+          "mean": 16.7,
+          "stdev": 0.5,
+          "min": 16,
+          "max": 17,
+          "reps": [
+            16,
+            17,
+            17
+          ]
+        },
+        "presentPrev": {
+          "median": 18,
+          "mean": 17.7,
+          "stdev": 0.5,
+          "min": 17,
+          "max": 18,
+          "reps": [
+            18,
+            18,
+            17
+          ]
+        },
+        "exitPresent": {
+          "median": 291,
+          "mean": 294.7,
+          "stdev": 8.2,
+          "min": 287,
+          "max": 306,
+          "reps": [
+            291,
+            287,
+            306
+          ]
+        }
+      }
+    }
+  }
+}
