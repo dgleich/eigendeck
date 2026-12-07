@@ -110,3 +110,230 @@ turn, and each choice (save, discard, cancel) is honoured. Cancel stops the quit
 
 ### MW-18. Native toolbar per window
 Each deck window has its own toolbar, and its buttons act on that window's deck.
+
+## Copy and paste across decks: the combination matrix
+
+A cross-deck paste can draw on three clipboard layers (see the #36 design): a reference to
+the source deck's file, a self-contained copy of the content with its assets, and a picture
+plus text of what was copied. Which layer must succeed depends on four things, and the
+driver should run the combinations, not only the single cases above.
+
+The source deck at paste time can be: (S1) open in another window; (S2) the same window as
+the target; (S3) closed, file unchanged; (S4) closed, file moved or renamed; (S5) closed,
+file deleted; (S6) a new deck that was never saved, now closed; (S7) still open but edited
+after the copy, the copied element changed; (S8) still open, but the copied asset deleted
+and the deck compacted; (S9) saved under a new name (Save As) after the copy; (S10) closed,
+and its file replaced by a different deck with the same name (a sync service, or a restore
+from backup); (S11) on a disk that has since been ejected or a network share that dropped.
+
+Between copy and paste: (E1) nothing; (E2) the source window closed; (E3) Eigendeck quit and
+relaunched; (E4) Eigendeck force-quit or crashed; (E5) the Mac slept or restarted; (E6)
+Eigendeck updated to a newer version; (E7) another app copied something, then Eigendeck's
+copy was restored from a clipboard history manager.
+
+The size of the copy: (Z1) small; (Z2) just under the self-contained limit; (Z3) just over
+it; (Z4) many small assets that only together exceed the limit; (Z5) one asset larger than
+the limit on its own (a long video).
+
+The target: (T1) another deck; (T2) the source deck itself; (T3) a deck that already has
+the same asset with identical bytes; (T4) a deck that has an asset with the same ID but
+different bytes; (T5) a deck with a different slide size (4:3 against 16:9); (T6) a deck
+in a different theme, fonts and type scale; (T7) a deck whose LaTeX preamble lacks macros
+the copied math uses; (T8) a deck with Typeset math off.
+
+What must hold. With the source reachable (S1, S2, S3, S7, S9) every combination pastes
+completely from the reference layer, using the source's current state for S7 and S9 (and
+the test records which, since it is a design choice: what was copied, or what the source
+holds now). With the source unreachable (S4, S5, S6, S8, S10, S11) the paste must come from
+the self-contained copy when the size is Z1 or Z2, and fall back to the picture with a
+message saying what could not be brought over for Z3, Z4 and Z5. S10 must never paste
+assets from the different deck that now sits at the old path: the clipboard has to carry
+the deck's identity, not only its path. E4 is the dangerous event: a crash cannot fill in
+lazy clipboard promises, so the small self-contained copy must already be on the clipboard
+when the copy happens, not promised. E6 needs the clipboard format to carry a version, and
+an older Eigendeck must refuse a newer format cleanly (falling back to the picture) rather
+than misread it. T3 must not duplicate the asset; T4 must give the incoming asset a new ID.
+T5 to T8 are content cases, below.
+
+## Content that crosses decks
+
+### MW-20. Math that depends on the source deck's preamble
+Copy a text box whose math uses a `\newcommand` macro defined only in the source deck's
+preamble, and paste it into a deck without that macro. Decide and check one behaviour:
+offer to add the missing macros to the target's preamble, or paste and flag the math that
+fails. The paste must never silently show broken math with no explanation.
+
+### MW-21. Different slide size
+Paste a 16:9 slide into a 4:3 deck and the reverse. Elements must not land off the slide;
+check whether they are scaled, centred, or kept in place and clipped, and that the choice is
+the same for slides and for loose elements.
+
+### MW-22. Different theme, fonts and type scale
+Paste into a deck with another theme, default fonts and text sizes. Text that uses the
+preset defaults takes the target's look; text with explicit colours, fonts and sizes keeps
+them; named sizes resolve against the target's scale; "accent" colours follow the target's
+theme.
+
+### MW-23. Typeset math setting
+Paste a box with math into a deck whose Typeset math is off: the box keeps its own explicit
+setting if it has one, and otherwise follows the target deck. Paste a box set to No into a
+deck that typesets: it stays No. `\$` stays a literal dollar either way.
+
+### MW-24. Slide groups and builds
+Copy one slide of a build group, a whole group, and a selection that spans two groups.
+Pasting a whole group keeps it a group with its shared numbering; pasting part of a group
+makes ordinary slides; nothing in the target's existing groups changes.
+
+### MW-25. Synced and linked elements
+Copy slides that hold a synced element and an animation link between two of the copied
+slides. Inside the target, links among the copied slides are kept, links to slides that
+were not copied are dropped, and nothing joins or links to anything in the target. Pasting
+the same slides twice gives two independent sets.
+
+### MW-26. Demos and demo pieces
+Copy a demo piece without its demo, the demo without its pieces, and both together. A piece
+must still find its demo's code (the asset comes along); a demo carries its parameters and
+state.
+
+### MW-27. Notebooks
+Copy a notebook with an edited overlay and a running kernel. The pasted notebook carries
+its cells and overlay; it starts with no kernel and never attaches to the source's kernel.
+
+### MW-28. Videos
+Copy a slide with a file video and one with a YouTube embed. The embed always works; the
+file video follows the size rules (often Z5), and its playback settings come along.
+
+### MW-29. Watched files and trust
+Copy an image that the source deck watches on disk into a deck that does not trust that
+folder, and into one that does. It arrives as an embedded copy, not watched, and the target's
+trust settings are unchanged. Copy from a deck on another machine (Universal Clipboard) whose
+watched path does not exist here: no file access is attempted.
+
+### MW-30. Undo and the copied assets
+Paste slides with assets, then undo, redo and undo again. The slides go and come back
+intact. After undo, compacting the target removes the assets that nothing uses any more,
+and redo before compacting still works.
+
+### MW-31. Pasting while editing text
+With a text box in editing mode, paste a slide clip. It must not dump the clip's JSON or
+text into the box; decide and check whether it pastes the slide or does nothing.
+
+### MW-32. Pasting the same thing many times, and big selections
+Paste one copied slide ten times, and copy forty slides at once. Assets are stored once in
+the target, and the paste finishes without freezing the window, with progress shown if it
+takes long.
+
+## Windows and files
+
+### MW-33. The same file under another name
+Open a deck, then open it again through a different path to the same file: a symlink, a
+different letter case of the name (macOS disks are usually case-insensitive), or an alias.
+The existing window comes to the front; a second window on the same file must never open.
+
+### MW-34. Save As onto a deck that is open
+In window A, Save As to the path of deck B, which is open in window B. Eigendeck must
+refuse (or close B first after asking); it must never overwrite a database another window
+has open. Also Save As in A to a new path, then open A's old path: that opens in a new
+window as a separate deck.
+
+### MW-35. Renaming, moving or deleting an open deck's file in Finder
+While a deck is open, rename it in Finder, move it to another folder, and move it to the
+Trash. Check what the window title, the next save and Open Recent do, and that no edits are
+lost (a save must not silently write to a deleted file or recreate a stray copy).
+
+### MW-36. The deck file changed by someone else
+While a deck is open, let a sync service replace its file with another version. The window
+must notice and offer to reload or keep the open version, not keep writing over it.
+
+### MW-37. A deck that fails to open
+Open a corrupted file, a non-Eigendeck file renamed to `.eigendeck`, and a file from a newer
+Eigendeck, while two good decks are open. Each fails with a message in its own place and the
+open decks are unaffected.
+
+### MW-38. Many decks
+Open ten decks. Each opens, switching between them stays responsive, and memory use is
+recorded for the release notes on resource use.
+
+### MW-39. Dropping files
+Drop a deck file onto the Dock icon, onto an open deck window and onto the empty desktop
+area of the app. A deck opens in its own window (or comes to the front); dropping an image
+onto a deck window still inserts the image into that deck.
+
+### MW-40. Reopening windows after relaunch
+Quit with three decks open and relaunch. Record and check the chosen behaviour: macOS window
+restoration reopens all three in their places, or Eigendeck opens only the most recent.
+
+### MW-41. Full screen and Spaces
+Put one deck window in full screen and another on a different desktop. Opening, switching
+through the Window menu and Cmd+` reach both.
+
+### MW-42. The same asset file watched by two decks
+Two open decks both watch the same image on disk. Edit the image: both reload it, each
+under its own trust settings, and revoking trust in one leaves the other watching.
+
+### MW-43. A preference changed while several decks are open
+Change a global setting (Typeset math in new presentations, default text sizes, the grid)
+with two deck windows open. Settings that only seed new decks change no open deck; settings
+that apply live update every window.
+
+## Presenting with several windows
+
+### MW-44. Closing a deck window while it presents
+Present deck A on a second display, then close A's editor window. The presentation ends
+cleanly (or the close is refused while presenting); no orphan presenter window stays on the
+projector.
+
+### MW-45. Editing a deck while it presents
+Present deck A and edit A in its editor window during the talk. The presenter follows the
+edits as it does today; another deck's edits never reach A's presenter.
+
+### MW-46. Second display unplugged during a talk
+Present deck A on a projector while deck B is open, then unplug the projector. A's
+presentation recovers to the main screen or ends; B is unaffected.
+
+### MW-47. Copying from a slide while presenting
+Copy a slide from deck A's speaker view during a talk and paste it into deck B. Either it
+works like any copy or copying is disabled while presenting; check which and that it never
+disturbs the talk.
+
+## Quitting, crashing and saving
+
+### MW-48. Crash with several decks open
+Force-quit Eigendeck with three decks open, each with unsaved edits. Relaunch: each deck
+recovers what its autosave had written, and nothing from one deck appears in another.
+
+### MW-49. One deck cannot save while quitting
+Quit with two edited decks where one file sits on a full or read-only disk. The deck that
+cannot save says so and keeps its window open; the other saves and closes; the app does not
+quit until the user decides about the failing deck.
+
+### MW-50. Quit from a dialog in another window
+With deck A showing its unsaved-changes prompt, choose Quit from the menu while deck B is in
+front. Nothing is lost and no prompt is skipped.
+
+### MW-51. Quit while a paste is running
+Start a large cross-deck paste and quit before it finishes. The target ends up with the
+whole paste or none of it, never a half-written slide.
+
+### MW-52. Sleep and wake
+Put the Mac to sleep with two decks open and a copy on the clipboard, then wake it. Both
+decks keep working, autosave resumes, and the paste still works.
+
+## Robustness and security
+
+### MW-53. A crafted clipboard
+Put a hand-made Eigendeck clipboard item on the pasteboard: a path to a file that is not a
+deck, a path outside the user's files, an oversized self-contained copy, an asset whose
+declared type does not match its bytes, and HTML with scripts. Eigendeck must reject or
+sanitize each without crashing, must only ever read a deck file it can verify, and must
+never execute anything from the clipboard.
+
+### MW-54. Clipboard history and privacy
+Copy a slide, then check what a clipboard history manager stores: the self-contained copy
+holds the deck's content and images. Record this for the documentation, and check that
+marking a copy as private (if offered) keeps it out of history.
+
+### MW-55. Two copies of Eigendeck
+Run a second Eigendeck (another version, or the same app launched from a different folder)
+while the first has a deck open, and open the same deck in it. The second must not write to
+a deck the first has open.
