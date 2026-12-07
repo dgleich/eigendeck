@@ -218,9 +218,12 @@ Paste slides with assets, then undo, redo and undo again. The slides go and come
 intact. After undo, compacting the target removes the assets that nothing uses any more,
 and redo before compacting still works.
 
-### MW-31. Pasting while editing text
-With a text box in editing mode, paste a slide clip. It must not dump the clip's JSON or
-text into the box; decide and check whether it pastes the slide or does nothing.
+### MW-31. Pasting a slide while editing text (also Linux)
+With a text box in editing mode and some new text typed, paste a slide clip. The slide goes
+in as the next slide and the window moves to it; nothing of the clip lands in the box. Undo:
+the pasted slide goes away, the window returns to the original slide, and the text box is
+back in editing mode with the typed text intact and the caret where it was. Undo again: the
+typing is taken back. Redo twice restores the typing and then the pasted slide.
 
 ### MW-32. Pasting the same thing many times, and big selections
 Paste one copied slide ten times, and copy forty slides at once. Assets are stored once in

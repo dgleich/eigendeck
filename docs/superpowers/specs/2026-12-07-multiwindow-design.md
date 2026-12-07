@@ -118,6 +118,13 @@ preamble. Accepting makes the math render; declining pastes anyway, and the math
 usual failed-math marker. A macro the target already defines differently keeps the target's
 definition, and the user is told.
 
+**Pasting slides while editing text.** A slide clip pasted while a text box is being edited
+goes in as the next slide, and the window moves to it, exactly as when no text box is being
+edited; it never drops the clip's JSON or text into the box. Whatever was typed in the box
+is committed first, as its own undo step. Undoing the paste removes the slide, returns to the
+original slide and puts that text box back into editing, with the text as it was and the
+caret where it was when possible; a further undo takes back the typing.
+
 A watched (linked) image arrives as an embedded copy, not a watched link; trust stays per
 deck and nothing from the clipboard touches the target's trust settings or reads a path the
 target did not approve.
@@ -162,10 +169,8 @@ These came out of the edge cases and need a decision before planning:
 
 1. Reopening windows after a relaunch (MW-40): restore every deck that was open, or open
    only the most recent?
-2. Pasting a slide clip while a text box is being edited (MW-31): paste the slide, or do
-   nothing?
-3. Copying from the speaker view during a talk (MW-47): allowed like any copy, or disabled?
-4. A deck file renamed, moved or deleted in Finder while open (MW-35): follow the file to its
+2. Copying from the speaker view during a talk (MW-47): allowed like any copy, or disabled?
+3. A deck file renamed, moved or deleted in Finder while open (MW-35): follow the file to its
    new place where macOS allows, and warn on the next save if it was deleted?
-5. A deck file replaced by a sync service while open (MW-36): offer to reload, or keep the
+4. A deck file replaced by a sync service while open (MW-36): offer to reload, or keep the
    open version and save it under a new name?
