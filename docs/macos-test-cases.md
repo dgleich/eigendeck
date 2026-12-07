@@ -70,6 +70,16 @@ exist on the second Mac.
 Copy a slide, quit Eigendeck, relaunch, and paste. The content arrives. With lazy clipboard
 promises, this checks that Eigendeck fills them in before it quits.
 
+### MW-19. Quit, delete the source file, then paste
+Copy a slide with images, a PDF and a demo from deck A. Quit Eigendeck, move A's file to the
+Trash and empty it, relaunch, and paste into another deck. Everything arrives, supplied
+entirely by the clipboard: with lazy clipboard promises, this checks that Eigendeck filled
+in the full self-contained copy before quitting, not just a reference to A. Repeat with a
+slide over the self-contained size limit: the paste goes in, falls back to the picture of the
+slide, and a message says what could not be brought over. On Linux the clipboard is only
+kept after quitting if a clipboard manager is running, so this case is macOS (and Windows)
+only.
+
 ### MW-11. Pasting into other apps
 Copy a slide and paste it into Keynote, Mail and TextEdit. Each gets something sensible:
 a picture of the slide and its text.
