@@ -137,14 +137,15 @@ the limit on its own (a long video).
 
 The target: (T1) another deck; (T2) the source deck itself; (T3) a deck that already has
 the same asset with identical bytes; (T4) a deck that has an asset with the same ID but
-different bytes; (T5) a deck with a different slide size (4:3 against 16:9); (T6) a deck
-in a different theme, fonts and type scale; (T7) a deck whose LaTeX preamble lacks macros
-the copied math uses; (T8) a deck with Typeset math off.
+different bytes; (T5) a deck in a different theme, fonts and type scale; (T6) a deck whose
+LaTeX preamble lacks macros the copied math uses; (T7) a deck with Typeset math off. (Every
+Eigendeck deck has the same slide size, so slide size is not a dimension.)
 
 What must hold. With the source reachable (S1, S2, S3, S7, S9) every combination pastes
-completely from the reference layer, using the source's current state for S7 and S9 (and
-the test records which, since it is a design choice: what was copied, or what the source
-holds now). With the source unreachable (S4, S5, S6, S8, S10, S11) the paste must come from
+completely from the reference layer. For S7 and S9 the paste is what was copied, not what
+the source holds now: element content comes from the clipboard as copied, and assets are
+taken as they were at copy time (the self-contained copy, or the source's asset only when
+its bytes still match). With the source unreachable (S4, S5, S6, S8, S10, S11) the paste must come from
 the self-contained copy when the size is Z1 or Z2, and fall back to the picture with a
 message saying what could not be brought over for Z3, Z4 and Z5. S10 must never paste
 assets from the different deck that now sits at the old path: the clipboard has to carry
@@ -153,20 +154,23 @@ lazy clipboard promises, so the small self-contained copy must already be on the
 when the copy happens, not promised. E6 needs the clipboard format to carry a version, and
 an older Eigendeck must refuse a newer format cleanly (falling back to the picture) rather
 than misread it. T3 must not duplicate the asset; T4 must give the incoming asset a new ID.
-T5 to T8 are content cases, below.
+T5 to T7 are content cases, below.
 
 ## Content that crosses decks
 
-### MW-20. Math that depends on the source deck's preamble
+### MW-20. Math that depends on the source deck's preamble (also Linux)
 Copy a text box whose math uses a `\newcommand` macro defined only in the source deck's
-preamble, and paste it into a deck without that macro. Decide and check one behaviour:
-offer to add the missing macros to the target's preamble, or paste and flag the math that
-fails. The paste must never silently show broken math with no explanation.
+preamble, and paste it into a deck without that macro. Eigendeck offers to add the missing
+macro definitions to the target's preamble; accepting makes the math render, declining
+pastes anyway and the math shows as failed with its usual red marker. Check a macro the
+target already defines differently: the target's definition is kept and the user is told.
+The paste must never silently show broken math with no explanation.
 
-### MW-21. Different slide size
-Paste a 16:9 slide into a 4:3 deck and the reverse. Elements must not land off the slide;
-check whether they are scaled, centred, or kept in place and clipped, and that the choice is
-the same for slides and for loose elements.
+### MW-21. Deck properties stay with the deck (also Linux)
+Copy slides from a deck with an author and venue footer and slide numbers into a deck with a
+different author, venue and numbering, and into one with the footer turned off. The pasted
+slides show the target deck's footer and numbering; the source's author and venue are never
+copied, because they are deck properties.
 
 ### MW-22. Different theme, fonts and type scale
 Paste into a deck with another theme, default fonts and text sizes. Text that uses the
