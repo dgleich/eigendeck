@@ -45,19 +45,24 @@ fn demo_loads_cdn_without_manifest(html: &str) -> bool {
         || (html.contains("<link") && (html.contains("href=\"http") || html.contains("href='http")))
 }
 
+/// The deck this test opens each example into (storage is per deck, #36).
+fn deck() -> storage::DeckKey {
+    storage::DeckKey("schema-compat".into())
+}
+
 /// One file: open + export + minimal shape check + demo-manifest guard.
 /// Returns Err with a short reason on any failure so the outer test aggregates.
 fn validate_one(path: &Path) -> Result<(), String> {
     use base64::Engine;
     let path_str = path.to_str().ok_or_else(|| "non-utf8 path".to_string())?;
 
-    storage::open_db(path_str)
+    storage::open_db(&deck(), path_str)
         .map_err(|e| format!("open_db: {}", e))?;
 
     // Guard: every committed deck's CDN-loading demos must declare a manifest,
     // else the per-demo CSP blanks them on open (the 2026-07 script-src-gate
     // regression — no test caught it because no test read demo bytes).
-    let with_assets = storage::db_export_json_with_assets()
+    let with_assets = storage::db_export_json_with_assets_in(&deck())
         .map_err(|e| format!("db_export_json_with_assets: {}", e))?;
     let wa: serde_json::Value = serde_json::from_str(&with_assets)
         .map_err(|e| format!("assets JSON invalid: {}", e))?;
@@ -75,7 +80,7 @@ fn validate_one(path: &Path) -> Result<(), String> {
         }
     }
 
-    let json = storage::db_load_presentation()
+    let json = storage::db_load_presentation_in(&deck())
         .map_err(|e| format!("db_load_presentation: {}", e))?;
 
     let v: serde_json::Value = serde_json::from_str(&json)
