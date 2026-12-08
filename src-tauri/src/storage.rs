@@ -3442,6 +3442,54 @@ mod tests {
         DeckKey("test".into())
     }
 
+    /// #36, Review Focus 1: two decks written from two threads at once, while a third
+    /// deck is closed and reopened, each end up with exactly their own elements, and
+    /// a call on a closed deck fails cleanly instead of writing anywhere.
+    #[test]
+    fn concurrent_writes_to_two_decks_stay_separate() {
+        let a = DeckKey("deck-ca".into());
+        let b = DeckKey("deck-cb".into());
+        let c = DeckKey("deck-cc".into());
+        for d in [&a, &b, &c] {
+            open_memory_db(d).unwrap();
+            db_add_slide_in(d, "s1".into(), 0, None).unwrap();
+        }
+        let writer = |deck: DeckKey, tag: &'static str| {
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    db_add_element_in(&deck, "s1".into(), format!("{tag}-{i}"), "text".into(),
+                        json!({"id": format!("{tag}-{i}"), "type": "text", "html": tag}).to_string(),
+                        None, None, i).unwrap();
+                }
+            })
+        };
+        let ta = writer(a.clone(), "a");
+        let tb = writer(b.clone(), "b");
+        let c2 = c.clone();
+        let tc = std::thread::spawn(move || {
+            let mut saw_clean_error = false;
+            for _ in 0..50 {
+                close_db(&c2).unwrap();
+                if let Err(e) = db_get_slide_elements_in(&c2, "s1".into()) {
+                    saw_clean_error |= e.contains("No database open");
+                }
+                open_memory_db(&c2).unwrap();
+            }
+            saw_clean_error
+        });
+        ta.join().unwrap();
+        tb.join().unwrap();
+        assert!(tc.join().unwrap(), "a call on a closed deck should fail with a clean error");
+        for (deck, tag, other) in [(&a, "a-", "b-"), (&b, "b-", "a-")] {
+            let els: Value = serde_json::from_str(&db_get_slide_elements_in(deck, "s1".into()).unwrap()).unwrap();
+            let ids: Vec<String> = els.as_array().unwrap().iter()
+                .map(|e| e["id"].as_str().unwrap_or_default().to_string()).collect();
+            assert_eq!(ids.iter().filter(|id| id.starts_with(tag)).count(), 200, "deck {} lost or gained writes: {} elements", deck.0, ids.len());
+            assert!(!ids.iter().any(|id| id.starts_with(other)), "deck {} holds the other deck's elements", deck.0);
+        }
+        for d in [&a, &b, &c] { let _ = close_db(d); }
+    }
+
     /// #36: each deck window has its own database. Writing one deck never touches
     /// another, and a closed deck fails cleanly while the other keeps working.
     #[test]
