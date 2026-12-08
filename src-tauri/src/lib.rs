@@ -1,6 +1,7 @@
 
 pub mod storage;
 pub mod decks;
+mod deckwindows;
 
 use tauri::menu::{AboutMetadataBuilder, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::image::Image;
@@ -53,13 +54,6 @@ static RECENT_PATHS: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new
 // CLI export mode: store args for the hidden webview to retrieve
 static CLI_EXPORT_ARGS: Lazy<Mutex<Option<(String, String)>>> = Lazy::new(|| Mutex::new(None));
 
-// A .eigendeck path the app was launched to open (double-click / "open
-// with"). On Linux/Windows the OS passes it as a CLI arg; on macOS it
-// arrives via RunEvent::Opened. Drained once by the frontend on boot via
-// take_launch_file; warm opens (app already running) are pushed straight to
-// the window as an "open-file" event instead.
-static PENDING_OPEN_FILE: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
-
 /// First existing `*.eigendeck` path in `args` (skips argv[0] and flags).
 /// Used to open a deck the OS handed us on double-click / "open with".
 fn first_eigendeck_path(args: &[String]) -> Option<String> {
@@ -69,13 +63,6 @@ fn first_eigendeck_path(args: &[String]) -> Option<String> {
             && a.ends_with(".eigendeck")
             && std::path::Path::new(a).is_file())
         .cloned()
-}
-
-/// Return (and clear) a .eigendeck path the app was launched to open, if
-/// any. The frontend calls this once on boot and opens the deck.
-#[tauri::command]
-fn take_launch_file() -> Option<String> {
-    PENDING_OPEN_FILE.lock().unwrap().take()
 }
 
 #[tauri::command]
@@ -1067,7 +1054,8 @@ pub fn run() {
             disable_display_mirroring,
             enable_display_mirroring,
             update_recent_menu,
-            take_launch_file,
+            deckwindows::take_launch_file,
+            deckwindows::open_deck,
             youtube_shim_base,
             storage::db_open,
             storage::db_open_memory,
@@ -1150,10 +1138,14 @@ pub fn run() {
         // would fight over the same SQLite file. We focus the window and push
         // the file as an "open-file" event for the frontend to open safely.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_focus();
-                if let Some(path) = first_eigendeck_path(&argv) {
-                    let _ = win.emit("open-file", path);
+            // A deck handed to a second launch opens through the multiwindow routing
+            // (#36): the front deck window decides where it goes.
+            match first_eigendeck_path(&argv) {
+                Some(path) => deckwindows::deliver_external_open(app, path),
+                None => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.set_focus();
+                    }
                 }
             }
         }))
@@ -1201,7 +1193,7 @@ pub fn run() {
             // the frontend to open on boot (take_launch_file). macOS delivers
             // it via RunEvent::Opened instead (handled in run()).
             if let Some(path) = first_eigendeck_path(&args) {
-                *PENDING_OPEN_FILE.lock().unwrap() = Some(path);
+                deckwindows::set_pending("main", path);
             }
 
             // Build menu bar (shared function — also used by update_recent_menu)
@@ -1254,6 +1246,7 @@ pub fn run() {
             // must not close the shared DB.
             let is_main = window.label() == "main";
             match event {
+                tauri::WindowEvent::Focused(true) => deckwindows::note_focused(window.label()),
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     if is_main {
                         // Ask the frontend if there are unsaved changes.
@@ -1298,11 +1291,14 @@ pub fn run() {
                     })
                 });
                 if let Some(path) = path {
-                    if let Some(win) = _app_handle.get_webview_window("main") {
-                        let _ = win.set_focus();
-                        let _ = win.emit("open-file", path);
+                    let any_deck_window = _app_handle
+                        .webview_windows()
+                        .keys()
+                        .any(|l| decks::is_deck_label(l));
+                    if any_deck_window {
+                        deckwindows::deliver_external_open(_app_handle, path);
                     } else {
-                        *PENDING_OPEN_FILE.lock().unwrap() = Some(path);
+                        deckwindows::set_pending("main", path);
                     }
                 }
             }

@@ -98,6 +98,9 @@ if (
     flush: flushToSqlite,
     save: saveProject,   // flush + atomic save-in-place to the open file
     openSettings: () => openSettingsWindow(),  // opens the independent Settings window (E2E)
+    // Open Recent (dialog-free): stands in for clicking a recent-file menu item, so
+    // E2E can drive the real open routing (#36: own window, focus, replace).
+    openRecent: (path: string) => openRecentProject(path),
     // Interactive-HTML export builder (dialog-free) — lets E2E verify the real
     // invoke-backed export pipeline (notebook/preview/asset reads) end to end
     // without a native save dialog.
@@ -1693,7 +1696,9 @@ function App() {
     // Warm open: app already running and the OS handed us a file — single
     // instance (Linux/Win) or RunEvent::Opened (macOS) pushes it here.
     // Routes through the same safe teardown as Open Recent.
-    const unlistenOpenFile = listen<string>('open-file', (event) => {
+    // A deck handed to the app from outside, sent to this deck window only (#36);
+    // openRecentProject routes it (this window, its open window, or a new one).
+    const unlistenOpenFile = listenHere<string>('open-file', (event) => {
       openRecentProject(event.payload);
     });
     return () => {

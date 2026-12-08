@@ -154,6 +154,46 @@ export async function syncRecentMenu(): Promise<void> {
 // Open / Create / Save
 // ============================================================================
 
+// --- Multiwindow (#36): where a deck opens ------------------------------------
+// Every open goes through openDeckPath: Rust's open_deck brings an already open
+// deck to the front, lets this window take the file when it may, or opens a new
+// deck window for it. This window may take a file when it shows no deck, or holds
+// a new deck created here this session and never edited.
+
+let untouchedNewDeck = false;
+usePresentationStore.subscribe((s) => { if (s.isDirty) untouchedNewDeck = false; });
+
+function canReplaceThisWindow(): boolean {
+  const s = usePresentationStore.getState();
+  return !s.projectPath || (untouchedNewDeck && !s.isDirty);
+}
+
+/** Open the deck at `path` in this window (the routing decided it goes here). */
+async function openHere(path: string): Promise<void> {
+  untouchedNewDeck = false;
+  await openSqliteProject(path);
+  addRecentProject(path, usePresentationStore.getState().presentation.title);
+}
+
+/** Open a deck where it belongs: its existing window, this window, or a new one. */
+export async function openDeckPath(path: string): Promise<void> {
+  let outcome: { action?: 'here' | 'focused' | 'new'; label?: string } | undefined;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    outcome = await invoke('open_deck', { path, canReplace: canReplaceThisWindow() });
+  } catch (e) {
+    await showError(`Failed to open: ${e}`);
+    return;
+  }
+  // "focused" or "new": another window has (or is opening) the deck.
+  if ((outcome?.action ?? 'here') !== 'here') return;
+  try {
+    await openHere(path);
+  } catch (e) {
+    await showError(`Failed to open: ${e}`);
+  }
+}
+
 export async function openProject(): Promise<void> {
   const { open } = await import('@tauri-apps/plugin-dialog');
   const selected = await open({
@@ -161,14 +201,7 @@ export async function openProject(): Promise<void> {
     filters: [{ name: 'Eigendeck', extensions: ['eigendeck'] }],
   });
   if (!selected) return;
-
-  try {
-    await openSqliteProject(selected as string);
-    const store = usePresentationStore.getState();
-    addRecentProject(selected as string, store.presentation.title);
-  } catch (e) {
-    await showError(`Failed to open: ${e}`);
-  }
+  await openDeckPath(selected as string);
 }
 
 export async function openRecentProject(path: string): Promise<void> {
@@ -183,13 +216,7 @@ export async function openRecentProject(path: string): Promise<void> {
       return;
     }
   } catch { /* exists() unavailable (non-Tauri) — fall through and let open report */ }
-  try {
-    await openSqliteProject(path);
-    const store = usePresentationStore.getState();
-    addRecentProject(path, store.presentation.title);
-  } catch (e) {
-    await showError(`Failed to open: ${e}`);
-  }
+  await openDeckPath(path);
 }
 
 export async function createProject(): Promise<void> {
@@ -218,6 +245,7 @@ export async function createProject(): Promise<void> {
     await openSqliteProject(selected as string);
     const store = usePresentationStore.getState();
     store.markClean();
+    untouchedNewDeck = true;
     addRecentProject(selected as string, presentation.title);
     await markNewDeckTrusted(presentation);
   } catch (e) {
@@ -253,6 +281,7 @@ export async function createScratchProject(): Promise<void> {
     await invoke('db_save_to_file', { path });
     await openSqliteProject(path);
     usePresentationStore.getState().markClean();
+    untouchedNewDeck = true;
     addRecentProject(path, title);
     await markNewDeckTrusted(presentation);
   } catch (e) {
