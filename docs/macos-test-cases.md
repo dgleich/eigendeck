@@ -267,8 +267,10 @@ area of the app. A deck opens in its own window (or comes to the front); droppin
 onto a deck window still inserts the image into that deck.
 
 ### MW-40. Reopening windows after relaunch
-Quit with three decks open and relaunch. Record and check the chosen behaviour: macOS window
-restoration reopens all three in their places, or Eigendeck opens only the most recent.
+Quit with three decks open and relaunch: all three reopen in their window positions. Turn on
+"Close windows when quitting an application" (System Settings, Desktop & Dock) and repeat:
+nothing reopens. Delete one of the three files before relaunching: the other two reopen and a
+message says the third could not be found.
 
 ### MW-41. Full screen and Spaces
 Put one deck window in full screen and another on a different desktop. Opening, switching

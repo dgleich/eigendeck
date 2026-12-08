@@ -13,6 +13,10 @@ and reopening, comparing two versions of a talk side by side, and presenting one
 another stays open. Copying slides between decks, with everything they need, is part of the
 goal, not a follow-up.
 
+Principle: on macOS Eigendeck behaves like a Mac app (the shared menu bar, the Window menu,
+the app staying open with no windows, reopening windows after a relaunch); on Windows and
+Linux it follows their conventions.
+
 Not in scope: the same deck open in two windows; dragging slides between windows (copy and
 paste covers it; drag and drop can follow); tabs.
 
@@ -163,10 +167,13 @@ its version, the asset collision rules and the size limit. The macOS cases (shar
 Window menu, Dock, NSPasteboard, Universal Clipboard, quit and crash, Finder) wait for the
 macOS test driver.
 
-## Open question for review
+## Reopening after a relaunch
 
-Reopening windows after a relaunch (MW-40): restore every deck that was open, which is the
-macOS convention, or open only the most recent?
+On macOS, Eigendeck behaves like a Mac app. Relaunching reopens every deck that was open when
+it quit, in the same window positions, unless the system setting "Close windows when quitting
+an application" (System Settings, Desktop & Dock) is on, in which case it reopens nothing. A
+deck whose file has since gone is skipped with a message. On Windows and Linux, launching
+behaves as it does today.
 
 ## Outside this design
 
