@@ -10,8 +10,8 @@ open at once, each in its own window, the way Keynote and PowerPoint work. It se
 uses David named: reusing old material while building a new talk (copying slides and
 elements across, with their images and other files), working on two talks without closing
 and reopening, comparing two versions of a talk side by side, and presenting one deck while
-another stays open. Copying slides between decks, with everything they need, is part of the
-goal, not a follow-up.
+another stays open. Copying slides between decks with everything they need is tracked in
+its own design (see "Copying between decks").
 
 Principle: on macOS Eigendeck behaves like a Mac app (the shared menu bar, the Window menu,
 the app staying open with no windows, reopening windows after a relaunch); on Windows and
@@ -71,82 +71,10 @@ include the folder name when two open decks share a file name. Open Recent is sh
 
 ## Copying between decks
 
-### The clipboard carries three layers
-
-1. **A reference to the source deck**: its identity token (`config.deckToken`) and its
-   file path, beside the copied slides or elements as JSON (the private flavor that exists
-   today). This is the fast path when the source is still open or still on disk.
-2. **A self-contained copy**: the copied content with every asset it uses (images, PDFs,
-   SVGs, videos, demos, notebooks, with their cached previews), packed into one blob in a
-   private, versioned format. A paste can come entirely from it, with the source gone.
-3. **A picture and the text** of what was copied, so a paste into Keynote, Mail or a document
-   gets something useful, and so a paste into Eigendeck has a last resort.
-
-The self-contained copy goes on the clipboard at copy time whenever its assets total under a
-size limit (25 MB to start). It must be written immediately, not promised: a crash cannot
-fill in a lazy clipboard promise. Copies over the limit carry only the reference and the
-picture. A later step can add lazy promises on macOS (NSPasteboardItemDataProvider) and
-Windows (delayed rendering) for large copies, filled in when Eigendeck quits, which lifts the
-limit; until then the limit is a known gap.
-
-The clipboard format carries a version. An Eigendeck that sees a newer version than it
-understands ignores layers 1 and 2 and pastes the picture, rather than misreading them.
-
-### Paste is what was copied
-
-A paste reproduces the content as it was at copy time, even if the source changed since.
-The slides and elements come from the clipboard's JSON. An asset comes from the source deck
-only when the source is the same deck (its identity token matches) and that asset's bytes
-still match what was copied (the clipboard records a content hash for every asset it
-refers to); otherwise it comes from the self-contained copy. So a different
-file that now sits at the old path can never supply the wrong images, and an image replaced
-in the source after the copy does not change the paste.
-
-### Into the target deck
-
-Assets the target already has with identical bytes are not duplicated. An incoming asset
-whose ID the target already uses for different bytes gets a new ID, and the pasted elements
-are updated to match. The pasted content is always an independent copy: sync groups and
-animation links never reach across decks. Links among slides copied together are kept;
-links to slides that were not copied are dropped.
-
-Deck properties stay with the deck. The author and venue footer, slide numbering, theme,
-default fonts, type scale and Typeset math setting are the target deck's; pasted slides take
-them on. Text with explicit colours, fonts or sizes keeps them, and named sizes and accent
-colours resolve against the target. Someone who wants the source's footer on a slide can
-paste a picture of it.
-
-**Math macros.** When pasted math uses `\newcommand` macros that the source deck's preamble
-defines and the target's does not, Eigendeck offers to add those definitions to the target's
-preamble. Accepting makes the math render; declining pastes anyway, and the math shows its
-usual failed-math marker. A macro the target already defines differently keeps the target's
-definition, and the user is told.
-
-**Pasting slides while editing text.** A slide clip pasted while a text box is being edited
-goes in as the next slide, and the window moves to it, exactly as when no text box is being
-edited; it never drops the clip's JSON or text into the box. Whatever was typed in the box
-is committed first, as its own undo step. Undoing the paste removes the slide, returns to the
-original slide and puts that text box back into editing, with the text as it was and the
-caret where it was when possible; a further undo takes back the typing.
-
-A watched (linked) image arrives as an embedded copy, not a watched link; trust stays per
-deck and nothing from the clipboard touches the target's trust settings or reads a path the
-target did not approve.
-
-If nothing can supply an asset (the source is unreachable and the copy was over the size
-limit), the paste still goes in and a message says how many items could not be brought over.
-
-### Safety
-
-Clipboard content is untrusted. Pasted elements go through the existing normalizers and the
-rich-text sanitizer; a self-contained copy is size-checked before it is unpacked, and each
-asset's declared type is checked against its bytes. A path from the clipboard is only opened
-read-only, and only if it is a deck whose identity token matches the clipboard's. The
-self-contained copy puts deck content on the system clipboard, where clipboard history
-managers may keep it; the documentation says so.
-
-This replaces the two cross-deck gaps in #167 (a pasted slide, and a multi-selection with
-images, losing their files).
+Copying slides and elements between decks, with every file they use, is its own design:
+`docs/superpowers/specs/2026-12-08-cross-deck-copy-design.md`. It works with or without
+several windows (copy, open the other deck, paste), so it is built separately. Multiwindow
+only adds one case to it: a source deck that is open in another window is read directly.
 
 ## Presenting
 
@@ -160,12 +88,11 @@ presentation cleanly, so no presenter window is left on the projector.
 
 Linux e2e probes (the rig drives several windows by handle) cover the cases marked "also
 Linux" in `docs/macos-test-cases.md`: two decks staying separate, opening an open deck,
-replacing an untouched new deck, copying slides with assets with the source open and closed,
-deck properties and math macros on paste, presenting one deck while another stays editable.
-Rust unit tests cover the per-window connection map, deck identity, the clipboard format and
-its version, the asset collision rules and the size limit. The macOS cases (shared menu bar,
-Window menu, Dock, NSPasteboard, Universal Clipboard, quit and crash, Finder) wait for the
-macOS test driver.
+replacing an untouched new deck, Save As onto an open deck, closing and quitting with several
+decks, and presenting one deck while another stays editable. Rust unit tests cover the
+per-window connection map, window ownership, deck identity and file locks. The macOS cases
+(shared menu bar, Window menu, Dock, toolbar, relaunch, Finder) wait for the macOS test
+driver. The copy cases belong to the cross-deck copy design.
 
 ## Reopening after a relaunch
 

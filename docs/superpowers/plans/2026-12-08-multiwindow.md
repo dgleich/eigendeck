@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Let several decks be open at once, one window per deck, with slides and elements (and every asset they use) copyable between decks.
+**Goal:** Let several decks be open at once, one window per deck. (Copying between decks with every asset is a separate plan: `docs/superpowers/specs/2026-12-08-cross-deck-copy-design.md`.)
 
-**Architecture:** One Tauri process. Each deck window is its own webview, so it already has its own frontend state; Rust replaces the single global SQLite connection with one connection per deck, resolved from the window that calls each command. Child windows (presenter, Security) carry their owner deck in their label. Opening, closing, quitting, menus and presenting are routed per deck. Cross-deck copy carries a reference with the deck's identity, a self-contained bundle, and (on macOS) a picture.
+**Architecture:** One Tauri process. Each deck window is its own webview, so it already has its own frontend state; Rust replaces the single global SQLite connection with one connection per deck, resolved from the window that calls each command. Child windows (presenter, Security) carry their owner deck in their label. Opening, closing, quitting, menus and presenting are routed per deck.
 
 **Tech Stack:** Tauri 2.12 (Rust, tao 0.37, wry 0.57), rusqlite, React + TypeScript + Zustand/zundo, Vitest, the e2e rig (tauri-driver + WebKitWebDriver + xvfb).
 
@@ -17,8 +17,6 @@
 - Never suppress warnings; fix the cause.
 - With exactly one window open, behaviour must be identical to today until a stage deliberately changes it. The first window keeps the label `main`.
 - macOS behaves like a Mac app; Windows and Linux follow their conventions (spec, "Principle").
-- Paste reproduces what was copied (spec, "Paste is what was copied"). Deck properties (author and venue footer, numbering, theme, fonts, type scale, typeset math) stay with the target deck.
-- Clipboard content is untrusted: normalize and sanitize everything; only open a path from the clipboard read-only and only when its deck token matches.
 - Docs go in `docs/`; commit messages are prose with a conventional header, no backticks in `-m`, ending with the Co-Authored-By and Claude-Session trailers.
 
 ## Review Focus
@@ -26,15 +24,13 @@
 1. Two windows racing: two decks autosaving at once, and a command arriving from a window whose deck just closed. Expect each to touch only its own connection, and a clean "deck closed" error, never a write to the wrong deck.
 2. A child window outliving its owner (Security window left open, owner closed). Expect it to close with its owner, or its commands to fail cleanly.
 3. The same file reached by two paths (symlink, letter case). Expect one window, never two connections to one file.
-4. A paste whose source deck changed after the copy. Expect the copied content and copied asset bytes, never the source's current ones.
+4. The front window closing while a menu action is on its way. Expect the action to go to the deck window that is now in front, or to nothing, never to a closed deck.
 5. Quit with one deck unable to save. Expect the quit to stop and every other deck to stay saved.
 
-Each of these gets a test in the task that owns the code (Tasks 1.3, 2.2, 3.1, 5.4, 3.4).
+Each of these gets a test in the task that owns the code (Tasks 1.3, 2.2, 3.1, 4.1, 3.4).
 
 ## Rulings made while planning (for David)
 
-- **Where the self-contained copy lives.** On Linux and Windows the clipboard crate (arboard) can only hold text, HTML and an image, not a private binary flavor, and writing an image replaces the HTML. So the self-contained bundle is written to Eigendeck's cache folder at copy time (survives quit, crash and source deletion) and the clipboard's private JSON names it; on macOS the bundle also goes on the pasteboard as a private flavor, so Universal Clipboard (MW-9) works. Cost if wrong: Universal Clipboard needs the pasteboard flavor, which macOS gets; Linux and Windows only lose pasting on another machine.
-- **The picture layer is macOS only at first.** macOS writes every flavor at once (`mac_write_multi`); elsewhere an image write would replace the private flavor. Cost if wrong: pasting a slide into another app on Linux or Windows gives its text, not a picture.
 - **Child window labels carry their owner**: `presenter-<owner>`, `security-<owner>` (for example `presenter-main`, `security-deck-3f2a`). Rust derives the owner from the label, so there is no registry to get out of step. Cost if wrong: a label rename later touches the capability file and these helpers only.
 
 ---
@@ -280,6 +276,7 @@ Behaviour (spec, "Opening a deck"): already open → focus that window; `replace
 
 **Files:** `src-tauri/src/lib.rs` (`on_menu_event` resolves the focused deck window, tracked through `WindowEvent::Focused`, instead of `"main"`; the Window menu gets one item per open deck, rebuilt on open, close and title change, that focuses it), `src-tauri/src/mac_toolbar.rs` (install the toolbar on every deck window, route its actions to that window). Test: e2e probe that sends a menu event with two windows and checks only the focused deck changes (MW-13 on Linux); MW-14 and MW-18 wait for the macOS driver.
 
+- [ ] Include the Review Focus 4 case: close the front window while a menu event is queued; the event goes to the new front deck or is dropped.
 - [ ] Failing probe → implement → pass → commit `feat(menus): menu actions and the toolbar act on the front deck (#36)`.
 
 ### Task 4.2: One presentation at a time
@@ -296,62 +293,7 @@ Behaviour (spec, "Opening a deck"): already open → focus that window; `replace
 
 ---
 
-## Stage 5: copying across decks
-
-### Task 5.1: Clipboard format v2
-
-**Files:**
-- Modify: `src/lib/clipboardModel.ts` (`encodeClipHtml`/`decodeClipHtml`: add `version: 2`, `source: { deckToken, path }`, `assets: [{ id, sha256, mime, size }]`, `bundle?: { id, path }`; decoding a newer version returns `{ kind: 'unsupported' }`)
-- Test: `src/lib/clipboardModel.test.ts`
-
-- [ ] Failing tests: round trip of every field; a v1 clip still decodes; a v3 clip decodes as unsupported; malformed and oversized input is rejected.
-- [ ] Implement → pass → commit `feat(clip): versioned clipboard format with source identity and asset hashes (#36)`.
-
-### Task 5.2: The self-contained bundle
-
-**Files:**
-- Modify: `src-tauri/src/clip.rs` (new `clip_make_bundle(window, asset_ids, content_json) -> Option<{id, path}>`: collects each asset's row and cached previews from the window's deck, writes `app_cache_dir/clips/<id>.edclip` (a small SQLite file with an `assets` and `asset_cache` table and the content JSON) when the total is under 25 MB, keeps the newest 20 bundles; on macOS also adds the bytes as the private pasteboard flavor `org.eigendeck.clip-bundle` through `mac_write_multi`)
-- Modify: `src/App.tsx` `handleCopy` (calls it for slide and element copies, async after the synchronous clipboard write, as `copyAssetElement` does today)
-- Test: Rust unit tests (bundle contents, the size limit, pruning); vitest for the copy handler wiring.
-
-- [ ] Failing tests → implement → pass → commit `feat(clip): write a self-contained bundle at copy time (#36)`.
-
-### Task 5.3: The picture layer (macOS)
-
-**Files:** `src/App.tsx` / `src/lib/elementClipboard.ts` (render the copied slide with the existing thumbnail capture and add PNG plus plain text through `mac_write_multi`; skipped on Linux and Windows, see Rulings). Test: vitest for the flavor list; MW-11 waits for the macOS driver.
-
-- [ ] Failing test → implement → pass → commit `feat(clip): add a picture and text of copied slides on macOS (#36)`.
-
-### Task 5.4: Paste imports assets: what was copied (Review Focus 4)
-
-**Files:**
-- Modify: `src-tauri/src/clip.rs` (new `clip_import_assets(window, clip) -> { remap: {old: new}, missing: n }`: for each asset in the clip, skip if the target holds the same id and hash; else take it from the source deck when its token matches an open deck (`decks::OPEN`) or the file at `source.path` opened read-only has that token, and only when the hash matches; else from the bundle (cache file, then the macOS flavor); else count it missing; an id taken in the target with other bytes gets a new id; a watched (linked) asset arrives as an embedded copy, never with its external path, and the target's trust settings are not touched; a bundle is size-checked before it is opened and each asset's declared type is checked against its bytes)
-- Modify: `src/lib/pasteClip.ts` (cross-deck slide and element paste calls it, applies `remap`, drops sync and cross-slide links that leave the copied set, keeps links among copied slides, then inserts; shows the "could not bring over N items" message)
-- Test: Rust unit tests for every branch (same deck, open source, closed source, source edited after copy so the hash differs, source replaced by another deck at the same path, id collision, bundle only, nothing); e2e `multiwindow-copy-probe.mjs` (MW-5, MW-6, MW-7 within limit, MW-8, MW-25, MW-26, MW-30, MW-32).
-
-- [ ] Failing tests → implement → pass → full e2e → commit `feat(clip): paste brings each asset across decks, exactly as copied (#36)`.
-
-### Task 5.5: Missing preamble macros
-
-**Files:** `src/lib/preambleMacros.ts` (new: parse `\newcommand`, `\renewcommand`, `\def`, `\DeclareMathOperator` names from a preamble; find which names pasted math uses; list those the target lacks or defines differently), `src/lib/pasteClip.ts` (the clip carries the source preamble; after a cross-deck paste, offer to add the missing definitions; keep the target's definition on conflict and say so). Test: `src/lib/preambleMacros.test.ts`; e2e case in `multiwindow-copy-probe.mjs` (MW-20).
-
-- [ ] Failing tests → implement → pass → commit `feat(paste): offer the source deck's macros that pasted math needs (#36)`.
-
-### Task 5.6: Pasting a slide while editing text
-
-**Files:** `src/App.tsx` paste handler and `src/components/SlideElementRenderer.tsx` (a slide clip pasted while a text box is editing commits the typing as its own undo step, then inserts the slide after the current one and moves there; the undo entry records the editing element and caret so undo returns to editing it). Test: vitest for the undo sequence; e2e case (MW-31).
-
-- [ ] Failing tests → implement → pass → commit `feat(paste): a slide pasted while editing text goes in next; undo returns to the text (#36)`.
-
-### Task 5.7: Deck properties stay with the target
-
-**Files:** `src/lib/pasteClip.ts` (nothing from the source config crosses; named sizes and accent colours resolve against the target). Test: vitest plus an e2e case (MW-21, MW-22, MW-23).
-
-- [ ] Failing tests → implement → pass → commit `test(paste): pasted slides take the target deck's footer, theme and type scale (#36)`.
-
----
-
 ## Finish
 
-- [ ] Update `docs/SPEC.md` (multiwindow, clipboard v2), `docs/copy-and-paste.md`, `AGENTS.md` (key files: `decks.rs`), the e2e README, and add a `.claude/logs/` session entry.
-- [ ] Full gates and full e2e suite; close #167 items 1 and 2 with a comment; leave #36 open until the macOS driver has run the Mac-only cases.
+- [ ] Update `docs/SPEC.md` (multiwindow), `AGENTS.md` (key files: `decks.rs`), the e2e README, and add a `.claude/logs/` session entry.
+- [ ] Full gates and full e2e suite; leave #36 open until the macOS driver has run the Mac-only cases.
