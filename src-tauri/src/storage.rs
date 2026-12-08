@@ -624,13 +624,12 @@ fn persist_pending_project_id(deck: &DeckKey, conn: &Connection) -> SqlResult<()
 // ============================================================================
 
 /// Open a .eigendeck file (or create if it doesn't exist).
-/// Main-window only (audit C-3): opens an arbitrary caller-provided path as the
-/// process-wide DB connection. Only the main editor (and the CLI export, which
-/// runs in the main window) opens decks; other windows read the already-open
-/// connection.
+/// Deck windows only (audit C-3): opens an arbitrary caller-provided path as the
+/// calling window's deck. Only deck editor windows (and the CLI export, which runs
+/// in the main window) open decks; child windows read their owner's connection.
 #[tauri::command]
 pub fn db_open(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
-    crate::fscmds::require_main(&window)?;
+    crate::fscmds::require_deck_window(&window)?;
     open_db(&crate::decks::deck_of(&window)?, &path).map_err(|e| e.to_string())
 }
 
@@ -641,10 +640,10 @@ pub fn db_open_memory(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 /// Save in-memory DB to a file, then reopen from file.
-/// Main-window only (audit C-3): arbitrary-path writer.
+/// Deck windows only (audit C-3): arbitrary-path writer.
 #[tauri::command]
 pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
-    crate::fscmds::require_main(&window)?;
+    crate::fscmds::require_deck_window(&window)?;
     save_to_file(&crate::decks::deck_of(&window)?, &path)
 }
 
@@ -654,7 +653,7 @@ pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(),
 /// whether to keep editing the new file or reopen the original.
 #[tauri::command]
 pub fn db_save_as_to_file(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
-    crate::fscmds::require_main(&window)?; // audit C-3: arbitrary-path writer
+    crate::fscmds::require_deck_window(&window)?; // audit C-3: arbitrary-path writer
     let deck = crate::decks::deck_of(&window)?;
     let fresh_id = uuid::Uuid::new_v4().to_string();
     with_deck(&deck, |conn| {

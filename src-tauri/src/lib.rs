@@ -189,7 +189,7 @@ fn cli_write_and_exit(
     content: String,
     error: Option<String>,
 ) -> Result<(), String> {
-    fscmds::require_main(&window)?; // audit C-3: arbitrary-content file writer (CLI export runs in the main window)
+    fscmds::require_deck_window(&window)?; // audit C-3: arbitrary-content file writer (CLI export runs in the main window)
     if let Some(e) = error {
         eprintln!("Export failed: {}", e);
         std::process::exit(1);
@@ -243,7 +243,7 @@ fn resolve_and_read(
     path: String,
     max_bytes: Option<u64>,
 ) -> Result<ResolvedRead, String> {
-    fscmds::require_windows(&window, &["main", "presenter", "security"])?;
+    fscmds::require_deck_or_child(&window)?;
     resolve_and_read_impl(path, max_bytes)
 }
 
