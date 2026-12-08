@@ -7,10 +7,14 @@
 use once_cell::sync::Lazy;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Result as SqlResult};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Global database connection (one per app instance)
-static DB: Lazy<Mutex<Option<Connection>>> = Lazy::new(|| Mutex::new(None));
+pub use crate::decks::DeckKey;
+
+/// One open database connection per deck (#36): a deck window's label (`main`,
+/// `deck-<id>`), or `cli` for the CLI. Every storage call names its deck.
+static DBS: Lazy<Mutex<HashMap<DeckKey, Connection>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Schema version for migration tracking
 const SCHEMA_VERSION: i32 = 3;
@@ -342,7 +346,7 @@ pub fn create_schema(conn: &Connection) -> SqlResult<()> {
 }
 
 /// Open or create a .eigendeck SQLite database on disk
-pub fn open_db(path: &str) -> SqlResult<()> {
+pub fn open_db(deck: &DeckKey, path: &str) -> SqlResult<()> {
     // Open an EXISTING file only — never create. The normal flows always write
     // the file first (createProject: db_save_to_file → open; openProject: a real
     // file). Without omitting SQLITE_OPEN_CREATE, opening a missing Recent entry
@@ -352,21 +356,20 @@ pub fn open_db(path: &str) -> SqlResult<()> {
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     create_schema(&conn)?;
-    let mut db = DB.lock().unwrap();
-    *db = Some(conn);
+    DBS.lock().unwrap().insert(deck.clone(), conn);
     Ok(())
 }
 
 /// Open an in-memory SQLite database (used before first save).
-/// No-op if a DB is already open (prevents clobbering a file-backed DB).
-pub fn open_memory_db() -> SqlResult<()> {
-    let mut db = DB.lock().unwrap();
-    if db.is_some() {
+/// No-op if this deck already has a DB open (prevents clobbering a file-backed DB).
+pub fn open_memory_db(deck: &DeckKey) -> SqlResult<()> {
+    let mut dbs = DBS.lock().unwrap();
+    if dbs.contains_key(deck) {
         return Ok(()); // Already have a DB open — don't clobber it
     }
     let conn = Connection::open_in_memory()?;
     create_schema(&conn)?;
-    *db = Some(conn);
+    dbs.insert(deck.clone(), conn);
     Ok(())
 }
 
@@ -384,17 +387,17 @@ pub fn open_memory_db() -> SqlResult<()> {
 ///     target file and clearing it in place — which is the pattern that
 ///     produced both the dca9005 stale-asset bug and issue #65. Opening a
 ///     populated file just to wipe it is gone.
-pub fn save_to_file(path: &str) -> Result<(), String> {
+pub fn save_to_file(deck: &DeckKey, path: &str) -> Result<(), String> {
     // Same-directory temp → same filesystem → rename is atomic.
     let tmp = format!("{}.tmp-eigendeck", path);
     let _ = std::fs::remove_file(&tmp); // clear any leftover from a prior crash
 
     {
-        let db = DB.lock().unwrap();
-        let src = db.as_ref().ok_or("No database open")?;
+        let dbs = DBS.lock().unwrap();
+        let src = dbs.get(deck).ok_or_else(|| no_deck(deck))?;
         // Flush the lazily-generated project_id into _meta before backing up
         // so the saved file has the same id this session has been using.
-        persist_pending_project_id(src).map_err(|e| e.to_string())?;
+        persist_pending_project_id(deck, src).map_err(|e| e.to_string())?;
         let mut dest = Connection::open(&tmp).map_err(|e| e.to_string())?;
         let backup =
             rusqlite::backup::Backup::new(src, &mut dest).map_err(|e| e.to_string())?;
@@ -425,21 +428,29 @@ pub fn save_to_file(path: &str) -> Result<(), String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
         .map_err(|e| e.to_string())?;
-    *DB.lock().unwrap() = Some(conn);
+    DBS.lock().unwrap().insert(deck.clone(), conn);
     Ok(())
 }
 
-/// Close the database, checkpointing WAL for clean single file
-pub fn close_db() -> SqlResult<()> {
-    let mut db = DB.lock().unwrap();
-    if let Some(conn) = db.take() {
+/// Close every open deck (quitting the app).
+pub fn close_all_dbs() {
+    let decks: Vec<DeckKey> = DBS.lock().unwrap().keys().cloned().collect();
+    for deck in decks {
+        let _ = close_db(&deck);
+    }
+}
+
+/// Close a deck's database, checkpointing WAL for clean single file
+pub fn close_db(deck: &DeckKey) -> SqlResult<()> {
+    let conn = DBS.lock().unwrap().remove(deck);
+    if let Some(conn) = conn {
         // Only checkpoint if it's a file-backed DB (not in-memory)
         let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         // Connection drops and closes here
     }
     // Drop any session-only pending project_id so the next db_open gets a
     // fresh id if its file has none.
-    *PENDING_PROJECT_ID.lock().unwrap() = None;
+    PENDING_PROJECT_ID.lock().unwrap().remove(deck);
     Ok(())
 }
 
@@ -521,13 +532,19 @@ fn chrono_lite_now() -> String {
     )
 }
 
-/// Execute a closure with the database connection
-fn with_db<F, T>(f: F) -> Result<T, String>
+/// The error for a storage call on a deck with no open database.
+fn no_deck(deck: &DeckKey) -> String {
+    format!("No database open for window \"{}\"", deck.0)
+}
+
+/// Run a closure with a deck's database connection. The map lock is held for the
+/// whole closure, so a deck cannot be closed or replaced while a call is using it.
+fn with_deck<F, T>(deck: &DeckKey, f: F) -> Result<T, String>
 where
     F: FnOnce(&Connection) -> SqlResult<T>,
 {
-    let db = DB.lock().unwrap();
-    let conn = db.as_ref().ok_or("No database open")?;
+    let dbs = DBS.lock().unwrap();
+    let conn = dbs.get(deck).ok_or_else(|| no_deck(deck))?;
     f(conn).map_err(|e| e.to_string())
 }
 
@@ -550,11 +567,12 @@ fn sha256_hex(data: &[u8]) -> String {
 // across path changes.
 // ============================================================================
 
-static PENDING_PROJECT_ID: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+/// A project_id generated this session but not yet saved, per deck.
+static PENDING_PROJECT_ID: Lazy<Mutex<HashMap<DeckKey, String>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Read the persisted project_id from _meta, or generate + park in memory.
 /// Called by db_get_project_id (and by save paths to know what to persist).
-fn read_or_generate_project_id(conn: &Connection) -> SqlResult<String> {
+fn read_or_generate_project_id(deck: &DeckKey, conn: &Connection) -> SqlResult<String> {
     let existing: rusqlite::Result<String> = conn.query_row(
         "SELECT value FROM _meta WHERE key = 'project_id'",
         [],
@@ -563,18 +581,18 @@ fn read_or_generate_project_id(conn: &Connection) -> SqlResult<String> {
     match existing {
         Ok(id) => {
             // Already persisted; clear any stale pending value
-            *PENDING_PROJECT_ID.lock().unwrap() = None;
+            PENDING_PROJECT_ID.lock().unwrap().remove(deck);
             Ok(id)
         }
         Err(rusqlite::Error::QueryReturnedNoRows) => {
             // Either reuse the pending value (so repeated calls during a
             // session see the same id) or generate fresh.
             let mut pending = PENDING_PROJECT_ID.lock().unwrap();
-            if let Some(id) = pending.as_ref() {
+            if let Some(id) = pending.get(deck) {
                 Ok(id.clone())
             } else {
                 let id = uuid::Uuid::new_v4().to_string();
-                *pending = Some(id.clone());
+                pending.insert(deck.clone(), id.clone());
                 Ok(id)
             }
         }
@@ -584,8 +602,8 @@ fn read_or_generate_project_id(conn: &Connection) -> SqlResult<String> {
 
 /// On save, write the pending project_id into _meta if one was generated
 /// in this session. Idempotent: no-op if _meta already has project_id.
-fn persist_pending_project_id(conn: &Connection) -> SqlResult<()> {
-    let pending = PENDING_PROJECT_ID.lock().unwrap().clone();
+fn persist_pending_project_id(deck: &DeckKey, conn: &Connection) -> SqlResult<()> {
+    let pending = PENDING_PROJECT_ID.lock().unwrap().get(deck).cloned();
     if let Some(id) = pending {
         let already_persisted: bool = conn
             .query_row("SELECT 1 FROM _meta WHERE key = 'project_id'", [], |_| Ok(()))
@@ -595,7 +613,7 @@ fn persist_pending_project_id(conn: &Connection) -> SqlResult<()> {
                 "INSERT INTO _meta (key, value) VALUES ('project_id', ?1)",
                 params![&id],
             )?;
-            *PENDING_PROJECT_ID.lock().unwrap() = None;
+            PENDING_PROJECT_ID.lock().unwrap().remove(deck);
         }
     }
     Ok(())
@@ -613,13 +631,13 @@ fn persist_pending_project_id(conn: &Connection) -> SqlResult<()> {
 #[tauri::command]
 pub fn db_open(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     crate::fscmds::require_main(&window)?;
-    open_db(&path).map_err(|e| e.to_string())
+    open_db(&crate::decks::deck_of(&window)?, &path).map_err(|e| e.to_string())
 }
 
 /// Open an in-memory database (used on app start before first save)
 #[tauri::command]
-pub fn db_open_memory() -> Result<(), String> {
-    open_memory_db().map_err(|e| e.to_string())
+pub fn db_open_memory(window: tauri::WebviewWindow) -> Result<(), String> {
+    open_memory_db(&crate::decks::deck_of(&window)?).map_err(|e| e.to_string())
 }
 
 /// Save in-memory DB to a file, then reopen from file.
@@ -627,7 +645,7 @@ pub fn db_open_memory() -> Result<(), String> {
 #[tauri::command]
 pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     crate::fscmds::require_main(&window)?;
-    save_to_file(&path)
+    save_to_file(&crate::decks::deck_of(&window)?, &path)
 }
 
 /// Save the current DB to a new file as a FORK: the saved file gets a
@@ -637,8 +655,9 @@ pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(),
 #[tauri::command]
 pub fn db_save_as_to_file(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
     crate::fscmds::require_main(&window)?; // audit C-3: arbitrary-path writer
+    let deck = crate::decks::deck_of(&window)?;
     let fresh_id = uuid::Uuid::new_v4().to_string();
-    with_db(|conn| {
+    with_deck(&deck, |conn| {
         conn.execute(
             "INSERT OR REPLACE INTO _meta (key, value) VALUES ('project_id', ?1)",
             params![&fresh_id],
@@ -646,8 +665,8 @@ pub fn db_save_as_to_file(window: tauri::WebviewWindow, path: String) -> Result<
         Ok(())
     })?;
     // Clear any pending — the fresh id is now persisted in the in-memory DB
-    *PENDING_PROJECT_ID.lock().unwrap() = None;
-    save_to_file(&path)?;
+    PENDING_PROJECT_ID.lock().unwrap().remove(&deck);
+    save_to_file(&deck, &path)?;
     Ok(fresh_id)
 }
 
@@ -656,14 +675,19 @@ pub fn db_save_as_to_file(window: tauri::WebviewWindow, path: String) -> Result<
 /// _meta on the next db_save_to_file. Survives renames (file-handle is
 /// inode-based on macOS); changes on db_save_as_to_file.
 #[tauri::command]
-pub fn db_get_project_id() -> Result<String, String> {
-    with_db(read_or_generate_project_id)
+pub fn db_get_project_id(window: tauri::WebviewWindow) -> Result<String, String> {
+    db_get_project_id_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_get_project_id` on an explicit deck.
+pub fn db_get_project_id_in(deck: &DeckKey) -> Result<String, String> {
+    with_deck(deck, |conn| read_or_generate_project_id(deck, conn))
 }
 
 /// Close the current database
 #[tauri::command]
-pub fn db_close() -> Result<(), String> {
-    close_db().map_err(|e| e.to_string())
+pub fn db_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    close_db(&crate::decks::deck_of(&window)?).map_err(|e| e.to_string())
 }
 
 /// Reset the open DB's slide/element graph (STRUCTURE_TABLES) so it can
@@ -678,12 +702,12 @@ pub fn db_close() -> Result<(), String> {
 /// `_meta` is cleared except `schema_version` (drops `project_id`), and
 /// `PENDING_PROJECT_ID` is reset, so the next `db_get_project_id` mints a
 /// fresh id rather than carrying an old session's UUID across the import.
-fn reset_structure_for_import(tx: &rusqlite::Transaction) -> SqlResult<()> {
+fn reset_structure_for_import(deck: &DeckKey, tx: &rusqlite::Transaction) -> SqlResult<()> {
     for table in STRUCTURE_TABLES {
         tx.execute(&format!("DELETE FROM \"{}\"", table), [])?;
     }
     tx.execute("DELETE FROM _meta WHERE key != 'schema_version'", [])?;
-    *PENDING_PROJECT_ID.lock().unwrap() = None;
+    PENDING_PROJECT_ID.lock().unwrap().remove(deck);
     Ok(())
 }
 
@@ -699,13 +723,18 @@ fn reset_structure_for_import(tx: &rusqlite::Transaction) -> SqlResult<()> {
 ///     structure but keeps this deck's already-stored assets, then
 ///     `db_save_to_file`.
 #[tauri::command]
-pub fn db_import_json(json: String) -> Result<(), String> {
+pub fn db_import_json(window: tauri::WebviewWindow, json: String) -> Result<(), String> {
+    db_import_json_in(&crate::decks::deck_of(&window)?, json)
+}
+
+/// `db_import_json` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_import_json_in(deck: &DeckKey, json: String) -> Result<(), String> {
     let presentation: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
     let ts = timestamp();
 
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
-        reset_structure_for_import(&tx)?;
+        reset_structure_for_import(deck, &tx)?;
 
         // Presentation metadata
         if let Some(title) = presentation.get("title").and_then(|v| v.as_str()) {
@@ -902,8 +931,13 @@ pub fn db_import_json(json: String) -> Result<(), String> {
 /// the LLM bulk-edit workflow; see `db_export_json_with_assets` for the
 /// self-contained variant.
 #[tauri::command]
-pub fn db_load_presentation() -> Result<String, String> {
-    with_db(|conn| Ok(serde_json::to_string_pretty(&build_presentation_value(conn)?).unwrap()))
+pub fn db_load_presentation(window: tauri::WebviewWindow) -> Result<String, String> {
+    db_load_presentation_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_load_presentation` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_load_presentation_in(deck: &DeckKey) -> Result<String, String> {
+    with_deck(deck, |conn| Ok(serde_json::to_string_pretty(&build_presentation_value(conn)?).unwrap()))
 }
 
 /// Export the presentation AND a self-contained `assets` array (each asset's
@@ -912,8 +946,13 @@ pub fn db_load_presentation() -> Result<String, String> {
 /// "export a portable, self-contained deck" — NOT for normal load (that
 /// would serialize every image/PDF/notebook on every open).
 #[tauri::command]
-pub fn db_export_json_with_assets() -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_export_json_with_assets(window: tauri::WebviewWindow) -> Result<String, String> {
+    db_export_json_with_assets_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_export_json_with_assets` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_export_json_with_assets_in(deck: &DeckKey) -> Result<String, String> {
+    with_deck(deck, |conn| {
         let mut p = build_presentation_value(conn)?;
         let assets = collect_current_assets(conn)?;
         p.as_object_mut()
@@ -1146,8 +1185,13 @@ fn build_presentation_value(conn: &Connection) -> SqlResult<Value> {
 
 /// Get all current slides (metadata only, for sidebar)
 #[tauri::command]
-pub fn db_get_slides() -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_get_slides(window: tauri::WebviewWindow) -> Result<String, String> {
+    db_get_slides_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_get_slides` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_slides_in(deck: &DeckKey) -> Result<String, String> {
+    with_deck(deck, |conn| {
         let mut stmt = conn.prepare(
             "SELECT id, position, notes, group_id, config FROM slides WHERE valid_to IS NULL ORDER BY position",
         )?;
@@ -1172,8 +1216,13 @@ pub fn db_get_slides() -> Result<String, String> {
 
 /// Get elements for a specific slide
 #[tauri::command]
-pub fn db_get_slide_elements(slide_id: String) -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_get_slide_elements(window: tauri::WebviewWindow, slide_id: String) -> Result<String, String> {
+    db_get_slide_elements_in(&crate::decks::deck_of(&window)?, slide_id)
+}
+
+/// `db_get_slide_elements` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_slide_elements_in(deck: &DeckKey, slide_id: String) -> Result<String, String> {
+    with_deck(deck, |conn| {
         let mut stmt = conn.prepare(
             "SELECT e.id, e.type, e.data, e.link_id, se.z_order
              FROM slide_elements se
@@ -1201,14 +1250,14 @@ pub fn db_get_slide_elements(slide_id: String) -> Result<String, String> {
 /// them from the typed element on the JS side, strip them from `data`
 /// before stringifying, and pass them as separate args.
 #[tauri::command]
-pub fn db_update_element(
-    id: String,
-    data: String,
-    link_id: Option<String>,
-    asset_id: Option<String>,
-) -> Result<(), String> {
+pub fn db_update_element(window: tauri::WebviewWindow, id: String, data: String, link_id: Option<String>, asset_id: Option<String>) -> Result<(), String> {
+    db_update_element_in(&crate::decks::deck_of(&window)?, id, data, link_id, asset_id)
+}
+
+/// `db_update_element` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_update_element_in(deck: &DeckKey, id: String, data: String, link_id: Option<String>, asset_id: Option<String>) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
         // Get current type. A synced element is ONE row referenced by several
         // slide_elements junctions, but in-session each junction instance keeps
@@ -1243,17 +1292,15 @@ pub fn db_update_element(
 /// for the link_id / asset_id promoted-column conventions.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn db_add_element(
-    slide_id: String,
-    element_id: String,
-    element_type: String,
-    data: String,
-    link_id: Option<String>,
-    asset_id: Option<String>,
-    z_order: i32,
-) -> Result<(), String> {
+pub fn db_add_element(window: tauri::WebviewWindow, slide_id: String, element_id: String, element_type: String, data: String, link_id: Option<String>, asset_id: Option<String>, z_order: i32) -> Result<(), String> {
+    db_add_element_in(&crate::decks::deck_of(&window)?, slide_id, element_id, element_type, data, link_id, asset_id, z_order)
+}
+
+/// `db_add_element` on an explicit deck (the CLI, tests and other Rust callers).
+#[allow(clippy::too_many_arguments)]
+pub fn db_add_element_in(deck: &DeckKey, slide_id: String, element_id: String, element_type: String, data: String, link_id: Option<String>, asset_id: Option<String>, z_order: i32) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO elements (id, type, data, link_id, asset_id, valid_from, valid_to) \
@@ -1277,13 +1324,14 @@ pub fn db_add_element(
 /// db_import_json's sync_map. Idempotent-ish: re-adding the same live
 /// (slide,element) pair is skipped so a redundant flush can't double-insert.
 #[tauri::command]
-pub fn db_add_element_to_slide(
-    slide_id: String,
-    element_id: String,
-    z_order: i32,
-) -> Result<(), String> {
+pub fn db_add_element_to_slide(window: tauri::WebviewWindow, slide_id: String, element_id: String, z_order: i32) -> Result<(), String> {
+    db_add_element_to_slide_in(&crate::decks::deck_of(&window)?, slide_id, element_id, z_order)
+}
+
+/// `db_add_element_to_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_add_element_to_slide_in(deck: &DeckKey, slide_id: String, element_id: String, z_order: i32) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let exists: bool = conn
             .query_row(
                 "SELECT 1 FROM slide_elements \
@@ -1307,8 +1355,13 @@ pub fn db_add_element_to_slide(
 /// existing canonical row, or must materialize its own row (e.g. when the
 /// canonical instance was deleted in the same session). Cheap existence probe.
 #[tauri::command]
-pub fn db_element_exists(element_id: String) -> Result<bool, String> {
-    with_db(|conn| {
+pub fn db_element_exists(window: tauri::WebviewWindow, element_id: String) -> Result<bool, String> {
+    db_element_exists_in(&crate::decks::deck_of(&window)?, element_id)
+}
+
+/// `db_element_exists` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_element_exists_in(deck: &DeckKey, element_id: String) -> Result<bool, String> {
+    with_deck(deck, |conn| {
         let exists: bool = conn
             .query_row(
                 "SELECT 1 FROM elements WHERE id = ?1 AND valid_to IS NULL",
@@ -1322,9 +1375,14 @@ pub fn db_element_exists(element_id: String) -> Result<bool, String> {
 
 /// Remove an element from a slide (but keep it in the DB for other slides)
 #[tauri::command]
-pub fn db_remove_element_from_slide(slide_id: String, element_id: String) -> Result<(), String> {
+pub fn db_remove_element_from_slide(window: tauri::WebviewWindow, slide_id: String, element_id: String) -> Result<(), String> {
+    db_remove_element_from_slide_in(&crate::decks::deck_of(&window)?, slide_id, element_id)
+}
+
+/// `db_remove_element_from_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_remove_element_from_slide_in(deck: &DeckKey, slide_id: String, element_id: String) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         conn.execute(
             "UPDATE slide_elements SET valid_to = ?1 WHERE slide_id = ?2 AND element_id = ?3 AND valid_to IS NULL",
             params![&ts, &slide_id, &element_id],
@@ -1335,8 +1393,13 @@ pub fn db_remove_element_from_slide(slide_id: String, element_id: String) -> Res
 
 /// Get edit history — returns JSON array of events
 #[tauri::command]
-pub fn db_get_history(limit: i32) -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_get_history(window: tauri::WebviewWindow, limit: i32) -> Result<String, String> {
+    db_get_history_in(&crate::decks::deck_of(&window)?, limit)
+}
+
+/// `db_get_history` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_history_in(deck: &DeckKey, limit: i32) -> Result<String, String> {
+    with_deck(deck, |conn| {
         let mut events: Vec<Value> = Vec::new();
 
         // Element changes
@@ -1404,8 +1467,13 @@ pub fn db_get_history(limit: i32) -> Result<String, String> {
 /// Get distinct history timestamps for the timeline scrubber.
 /// Returns JSON array of { timestamp, summary } objects.
 #[tauri::command]
-pub fn db_get_history_timestamps() -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_get_history_timestamps(window: tauri::WebviewWindow) -> Result<String, String> {
+    db_get_history_timestamps_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_get_history_timestamps` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_history_timestamps_in(deck: &DeckKey) -> Result<String, String> {
+    with_deck(deck, |conn| {
         // Collect all timestamps from all temporal tables
         let mut timestamps: Vec<(String, String)> = Vec::new();
 
@@ -1486,8 +1554,13 @@ pub fn db_get_history_timestamps() -> Result<String, String> {
 /// Reconstruct the full presentation state as it was at a given timestamp.
 /// Uses temporal queries: valid_from <= ts AND (valid_to IS NULL OR valid_to > ts).
 #[tauri::command]
-pub fn db_get_state_at(at: String) -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_get_state_at(window: tauri::WebviewWindow, at: String) -> Result<String, String> {
+    db_get_state_at_in(&crate::decks::deck_of(&window)?, at)
+}
+
+/// `db_get_state_at` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_state_at_in(deck: &DeckKey, at: String) -> Result<String, String> {
+    with_deck(deck, |conn| {
         // Metadata (not temporal — use current)
         let mut title = String::from("Untitled");
         let mut theme = String::from("white");
@@ -1622,8 +1695,13 @@ pub fn db_get_state_at(at: String) -> Result<String, String> {
 
 /// Checkpoint WAL — merges WAL into main DB file, shrinks sidecar files
 #[tauri::command]
-pub fn db_checkpoint() -> Result<(), String> {
-    with_db(|conn| {
+pub fn db_checkpoint(window: tauri::WebviewWindow) -> Result<(), String> {
+    db_checkpoint_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_checkpoint` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_checkpoint_in(deck: &DeckKey) -> Result<(), String> {
+    with_deck(deck, |conn| {
         conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")?;
         Ok(())
     })
@@ -1709,8 +1787,13 @@ fn gc_assets_inner(tx: &rusqlite::Transaction) -> SqlResult<GcCounts> {
 /// Returns counts + before/after page-size bytes so the UI can show
 /// "Freed N MB".
 #[tauri::command]
-pub fn db_gc_assets() -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_gc_assets(window: tauri::WebviewWindow) -> Result<String, String> {
+    db_gc_assets_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_gc_assets` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_gc_assets_in(deck: &DeckKey) -> Result<String, String> {
+    with_deck(deck, |conn| {
         let before_size: i64 = {
             let mut stmt = conn.prepare("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()")?;
             stmt.query_row([], |row| row.get(0)).unwrap_or(0)
@@ -1742,8 +1825,13 @@ pub fn db_gc_assets() -> Result<String, String> {
 /// Compact: trim history rows AND free orphan assets (delegates to
 /// gc_assets_inner so the rules stay in one place), then VACUUM.
 #[tauri::command]
-pub fn db_compact(keep_all: bool) -> Result<String, String> {
-    with_db(|conn| {
+pub fn db_compact(window: tauri::WebviewWindow, keep_all: bool) -> Result<String, String> {
+    db_compact_in(&crate::decks::deck_of(&window)?, keep_all)
+}
+
+/// `db_compact` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_compact_in(deck: &DeckKey, keep_all: bool) -> Result<String, String> {
+    with_deck(deck, |conn| {
         let before_size = {
             let mut stmt = conn.prepare("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()")?;
             stmt.query_row([], |row| row.get::<_, i64>(0)).unwrap_or(0)
@@ -1821,13 +1909,14 @@ pub fn db_compact(keep_all: bool) -> Result<String, String> {
 
 /// Add a new slide at a given position
 #[tauri::command]
-pub fn db_add_slide(
-    id: String,
-    position: i32,
-    group_id: Option<String>,
-) -> Result<(), String> {
+pub fn db_add_slide(window: tauri::WebviewWindow, id: String, position: i32, group_id: Option<String>) -> Result<(), String> {
+    db_add_slide_in(&crate::decks::deck_of(&window)?, id, position, group_id)
+}
+
+/// `db_add_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_add_slide_in(deck: &DeckKey, id: String, position: i32, group_id: Option<String>) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         conn.execute(
             "INSERT INTO slides (id, position, notes, group_id, config, valid_from, valid_to) \
              VALUES (?1, ?2, '', ?3, NULL, ?4, NULL)",
@@ -1839,9 +1928,14 @@ pub fn db_add_slide(
 
 /// Delete a slide (close it and all its element references)
 #[tauri::command]
-pub fn db_delete_slide(slide_id: String) -> Result<(), String> {
+pub fn db_delete_slide(window: tauri::WebviewWindow, slide_id: String) -> Result<(), String> {
+    db_delete_slide_in(&crate::decks::deck_of(&window)?, slide_id)
+}
+
+/// `db_delete_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_delete_slide_in(deck: &DeckKey, slide_id: String) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE slides SET valid_to = ?1 WHERE id = ?2 AND valid_to IS NULL",
@@ -1858,14 +1952,14 @@ pub fn db_delete_slide(slide_id: String) -> Result<(), String> {
 
 /// Duplicate a slide: create new slide + copy all element references (synced)
 #[tauri::command]
-pub fn db_duplicate_slide(
-    source_slide_id: String,
-    new_slide_id: String,
-    new_position: i32,
-    group_id: Option<String>,
-) -> Result<(), String> {
+pub fn db_duplicate_slide(window: tauri::WebviewWindow, source_slide_id: String, new_slide_id: String, new_position: i32, group_id: Option<String>) -> Result<(), String> {
+    db_duplicate_slide_in(&crate::decks::deck_of(&window)?, source_slide_id, new_slide_id, new_position, group_id)
+}
+
+/// `db_duplicate_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_duplicate_slide_in(deck: &DeckKey, source_slide_id: String, new_slide_id: String, new_position: i32, group_id: Option<String>) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
 
         // Get source slide metadata (notes, group_id, config carried over)
@@ -1903,9 +1997,14 @@ pub fn db_duplicate_slide(
 
 /// Move a slide to a new position (reorder)
 #[tauri::command]
-pub fn db_move_slide(slide_id: String, new_position: i32) -> Result<(), String> {
+pub fn db_move_slide(window: tauri::WebviewWindow, slide_id: String, new_position: i32) -> Result<(), String> {
+    db_move_slide_in(&crate::decks::deck_of(&window)?, slide_id, new_position)
+}
+
+/// `db_move_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_move_slide_in(deck: &DeckKey, slide_id: String, new_position: i32) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
 
         // Carry over the rest of the slide's data unchanged
@@ -1945,15 +2044,14 @@ pub fn db_move_slide(slide_id: String, new_position: i32) -> Result<(), String> 
 /// returns null when no fields are set, which we store as SQL NULL so the
 /// runtime cascade fires correctly.
 #[tauri::command]
-pub fn db_update_slide(
-    slide_id: String,
-    position: Option<i32>,
-    notes: Option<String>,
-    group_id: Option<String>,
-    config: Option<String>,
-) -> Result<(), String> {
+pub fn db_update_slide(window: tauri::WebviewWindow, slide_id: String, position: Option<i32>, notes: Option<String>, group_id: Option<String>, config: Option<String>) -> Result<(), String> {
+    db_update_slide_in(&crate::decks::deck_of(&window)?, slide_id, position, notes, group_id, config)
+}
+
+/// `db_update_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_update_slide_in(deck: &DeckKey, slide_id: String, position: Option<i32>, notes: Option<String>, group_id: Option<String>, config: Option<String>) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
 
         // Get current values to fill in fields the caller didn't pass
@@ -2004,13 +2102,14 @@ pub fn db_update_slide(
 
 /// Update z-order of an element on a slide
 #[tauri::command]
-pub fn db_update_z_order(
-    slide_id: String,
-    element_id: String,
-    new_z_order: i32,
-) -> Result<(), String> {
+pub fn db_update_z_order(window: tauri::WebviewWindow, slide_id: String, element_id: String, new_z_order: i32) -> Result<(), String> {
+    db_update_z_order_in(&crate::decks::deck_of(&window)?, slide_id, element_id, new_z_order)
+}
+
+/// `db_update_z_order` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_update_z_order_in(deck: &DeckKey, slide_id: String, element_id: String, new_z_order: i32) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
         // Close old
         tx.execute(
@@ -2057,7 +2156,12 @@ pub struct SlideWrite {
 /// slide's live junctions exactly `elements`, in that order. Idempotent. An element
 /// that leaves the slide keeps its row, like any deleted element.
 #[tauri::command]
-pub fn db_write_slide(slide_id: String, elements: Vec<ElementWrite>) -> Result<(), String> {
+pub fn db_write_slide(window: tauri::WebviewWindow, slide_id: String, elements: Vec<ElementWrite>) -> Result<(), String> {
+    db_write_slide_in(&crate::decks::deck_of(&window)?, slide_id, elements)
+}
+
+/// `db_write_slide` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_write_slide_in(deck: &DeckKey, slide_id: String, elements: Vec<ElementWrite>) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for el in &elements {
         if !seen.insert(el.id.as_str()) {
@@ -2068,7 +2172,7 @@ pub fn db_write_slide(slide_id: String, elements: Vec<ElementWrite>) -> Result<(
         }
     }
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
         for el in &elements {
             let live: i64 = tx.query_row(
@@ -2163,9 +2267,14 @@ pub fn db_write_slide(slide_id: String, elements: Vec<ElementWrite>) -> Result<(
 /// Write the slide list whole: upsert each slide's row (a new version only when it
 /// differs) and close every live slide not in `slides`, with its junctions.
 #[tauri::command]
-pub fn db_set_slides(slides: Vec<SlideWrite>) -> Result<(), String> {
+pub fn db_set_slides(window: tauri::WebviewWindow, slides: Vec<SlideWrite>) -> Result<(), String> {
+    db_set_slides_in(&crate::decks::deck_of(&window)?, slides)
+}
+
+/// `db_set_slides` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_set_slides_in(deck: &DeckKey, slides: Vec<SlideWrite>) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
         let keep: std::collections::HashSet<&str> = slides.iter().map(|s| s.id.as_str()).collect();
         let live: Vec<String> = tx
@@ -2219,14 +2328,14 @@ pub fn db_set_slides(slides: Vec<SlideWrite>) -> Result<(), String> {
 
 /// Free a synced element: duplicate it so one slide gets its own copy
 #[tauri::command]
-pub fn db_free_element(
-    slide_id: String,
-    element_id: String,
-    new_element_id: String,
-    link_id: Option<String>,
-) -> Result<(), String> {
+pub fn db_free_element(window: tauri::WebviewWindow, slide_id: String, element_id: String, new_element_id: String, link_id: Option<String>) -> Result<(), String> {
+    db_free_element_in(&crate::decks::deck_of(&window)?, slide_id, element_id, new_element_id, link_id)
+}
+
+/// `db_free_element` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_free_element_in(deck: &DeckKey, slide_id: String, element_id: String, new_element_id: String, link_id: Option<String>) -> Result<(), String> {
     let ts = timestamp();
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let tx = conn.unchecked_transaction()?;
 
         // Get current element data + promoted asset_id (so the
@@ -2302,9 +2411,9 @@ pub fn db_free_element(
 /// Used by paste so pasting the same image N times doesn't store N copies —
 /// multiple elements just share one asset (the correct model). Not a Tauri
 /// command (called from Rust, e.g. clip_paste_asset).
-pub fn store_asset_deduped(path: String, data: Vec<u8>, mime_type: String) -> Result<String, String> {
+pub fn store_asset_deduped(deck: &DeckKey, path: String, data: Vec<u8>, mime_type: String) -> Result<String, String> {
     let hash = sha256_hex(&data);
-    let existing: Option<String> = with_db(|conn| {
+    let existing: Option<String> = with_deck(deck, |conn| {
         conn.query_row(
             "SELECT asset_id FROM assets WHERE hash = ?1 AND valid_to IS NULL LIMIT 1",
             params![&hash],
@@ -2315,22 +2424,20 @@ pub fn store_asset_deduped(path: String, data: Vec<u8>, mime_type: String) -> Re
     if let Some(id) = existing {
         return Ok(id);
     }
-    db_store_asset(path, data, mime_type, None, None, None, None, None)
+    db_store_asset_in(deck, path, data, mime_type, None, None, None, None, None)
 }
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn db_store_asset(
-    path: String,
-    data: Vec<u8>,
-    mime_type: String,
-    external_path: Option<String>,
-    external_mtime: Option<String>,
-    asset_id: Option<String>,
-    auto_reload: Option<String>,
-    owner_element_id: Option<String>,
-) -> Result<String, String> {
+pub fn db_store_asset(window: tauri::WebviewWindow, path: String, data: Vec<u8>, mime_type: String, external_path: Option<String>, external_mtime: Option<String>, asset_id: Option<String>, auto_reload: Option<String>, owner_element_id: Option<String>) -> Result<String, String> {
+    db_store_asset_in(&crate::decks::deck_of(&window)?, path, data, mime_type, external_path, external_mtime, asset_id, auto_reload, owner_element_id)
+}
+
+/// `db_store_asset` on an explicit deck (the CLI, tests and other Rust callers).
+#[allow(clippy::too_many_arguments)]
+pub fn db_store_asset_in(deck: &DeckKey, path: String, data: Vec<u8>, mime_type: String, external_path: Option<String>, external_mtime: Option<String>, asset_id: Option<String>, auto_reload: Option<String>, owner_element_id: Option<String>) -> Result<String, String> {
     store_asset_core(
+        deck,
         path, data, mime_type, external_path, external_mtime, asset_id, auto_reload,
         owner_element_id,
     )
@@ -2341,6 +2448,7 @@ pub fn db_store_asset(
 /// `db_store_asset_raw` (memcpy path for large assets — see #174).
 #[allow(clippy::too_many_arguments)]
 fn store_asset_core(
+    deck: &DeckKey,
     path: String,
     data: Vec<u8>,
     mime_type: String,
@@ -2350,7 +2458,7 @@ fn store_asset_core(
     auto_reload: Option<String>,
     owner_element_id: Option<String>,
 ) -> Result<String, String> {
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         let new_hash = sha256_hex(&data);
         let size = data.len() as i64;
         let now = timestamp();
@@ -2485,7 +2593,8 @@ struct RawAssetMeta {
 /// READ path — it avoids the ~300ms/MB JSON args path that made a 100MB
 /// video import take ~30s (#174).
 #[tauri::command]
-pub fn db_store_asset_raw(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+pub fn db_store_asset_raw(window: tauri::WebviewWindow, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let deck = crate::decks::deck_of(&window)?;
     let data: Vec<u8> = match request.body() {
         tauri::ipc::InvokeBody::Raw(b) => b.clone(),
         _ => return Err("db_store_asset_raw: expected a raw byte body".into()),
@@ -2502,6 +2611,7 @@ pub fn db_store_asset_raw(request: tauri::ipc::Request<'_>) -> Result<String, St
     let m: RawAssetMeta =
         serde_json::from_slice(&json).map_err(|e| format!("bad x-asset-meta json: {e}"))?;
     store_asset_core(
+        &deck,
         m.path,
         data,
         m.mime_type,
@@ -2517,8 +2627,13 @@ pub fn db_store_asset_raw(request: tauri::ipc::Request<'_>) -> Result<String, St
 /// When two assets share the same path (allowed), returns the most
 /// recently created one. New callers should prefer `db_get_asset_by_id`.
 #[tauri::command]
-pub fn db_get_asset(path: String) -> Result<Vec<u8>, String> {
-    with_db(|conn| {
+pub fn db_get_asset(window: tauri::WebviewWindow, path: String) -> Result<Vec<u8>, String> {
+    db_get_asset_in(&crate::decks::deck_of(&window)?, path)
+}
+
+/// `db_get_asset` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_in(deck: &DeckKey, path: String) -> Result<Vec<u8>, String> {
+    with_deck(deck, |conn| {
         conn.query_row(
             "SELECT data FROM assets WHERE path = ?1 AND valid_to IS NULL \
              ORDER BY valid_from DESC LIMIT 1",
@@ -2531,8 +2646,8 @@ pub fn db_get_asset(path: String) -> Result<Vec<u8>, String> {
 /// Inner (non-Tauri) helper used by both the Tauri command and by
 /// in-process Rust callers (cli.rs, pdf.rs render pipeline). Returns
 /// raw bytes. Wrap with `tauri::ipc::Response` for the Tauri command.
-pub fn db_get_asset_bytes_by_id(asset_id: String) -> Result<Vec<u8>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_bytes_by_id(deck: &DeckKey, asset_id: String) -> Result<Vec<u8>, String> {
+    with_deck(deck, |conn| {
         conn.query_row(
             "SELECT data FROM assets WHERE asset_id = ?1 AND valid_to IS NULL",
             params![&asset_id],
@@ -2547,8 +2662,8 @@ pub fn db_get_asset_bytes_by_id(asset_id: String) -> Result<Vec<u8>, String> {
 /// number array. For a 94MB PDF this is the difference between a
 /// 94MB memcpy and a 376MB JSON encode/decode.
 #[tauri::command]
-pub fn db_get_asset_by_id(asset_id: String) -> Result<tauri::ipc::Response, String> {
-    let bytes = db_get_asset_bytes_by_id(asset_id)?;
+pub fn db_get_asset_by_id(window: tauri::WebviewWindow, asset_id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = db_get_asset_bytes_by_id(&crate::decks::deck_of(&window)?, asset_id)?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -2564,8 +2679,13 @@ pub fn db_get_asset_by_id(asset_id: String) -> Result<tauri::ipc::Response, Stri
 /// content-bearing overlay wins over an empty duplicate, then newest, to
 /// recover those decks gracefully.
 #[tauri::command]
-pub fn db_get_owned_asset_id(owner_element_id: String) -> Result<Option<String>, String> {
-    with_db(|conn| {
+pub fn db_get_owned_asset_id(window: tauri::WebviewWindow, owner_element_id: String) -> Result<Option<String>, String> {
+    db_get_owned_asset_id_in(&crate::decks::deck_of(&window)?, owner_element_id)
+}
+
+/// `db_get_owned_asset_id` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_owned_asset_id_in(deck: &DeckKey, owner_element_id: String) -> Result<Option<String>, String> {
+    with_deck(deck, |conn| {
         match conn.query_row(
             "SELECT asset_id FROM assets \
              WHERE owner_element_id = ?1 AND valid_to IS NULL \
@@ -2586,8 +2706,13 @@ pub fn db_get_owned_asset_id(owner_element_id: String) -> Result<Option<String>,
 /// the import re-own map. owner_element_id tags overlays only, so this never
 /// touches .ipynb/image/PDF assets. Returns how many versions were closed.
 #[tauri::command]
-pub fn db_close_owned_overlay(owner_element_id: String) -> Result<usize, String> {
-    with_db(|conn| {
+pub fn db_close_owned_overlay(window: tauri::WebviewWindow, owner_element_id: String) -> Result<usize, String> {
+    db_close_owned_overlay_in(&crate::decks::deck_of(&window)?, owner_element_id)
+}
+
+/// `db_close_owned_overlay` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_close_owned_overlay_in(deck: &DeckKey, owner_element_id: String) -> Result<usize, String> {
+    with_deck(deck, |conn| {
         let ts = timestamp();
         let n = conn.execute(
             "UPDATE assets SET valid_to = ?1 \
@@ -2602,8 +2727,13 @@ pub fn db_close_owned_overlay(owner_element_id: String) -> Result<usize, String>
 /// (asset_id, valid_from). Used by the AssetSection version-history hover
 /// preview to show what the asset looked like at a given point in time.
 #[tauri::command]
-pub fn db_get_asset_version(asset_id: String, valid_from: String) -> Result<Vec<u8>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_version(window: tauri::WebviewWindow, asset_id: String, valid_from: String) -> Result<Vec<u8>, String> {
+    db_get_asset_version_in(&crate::decks::deck_of(&window)?, asset_id, valid_from)
+}
+
+/// `db_get_asset_version` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_version_in(deck: &DeckKey, asset_id: String, valid_from: String) -> Result<Vec<u8>, String> {
+    with_deck(deck, |conn| {
         conn.query_row(
             "SELECT data FROM assets WHERE asset_id = ?1 AND valid_from = ?2",
             params![&asset_id, &valid_from],
@@ -2617,8 +2747,13 @@ pub fn db_get_asset_version(asset_id: String, valid_from: String) -> Result<Vec<
 /// to know whether/where to watch. Legacy path-keyed lookup; new callers
 /// should use `db_get_asset_external_path_by_id`.
 #[tauri::command]
-pub fn db_get_asset_external_path(path: String) -> Result<Option<String>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_external_path(window: tauri::WebviewWindow, path: String) -> Result<Option<String>, String> {
+    db_get_asset_external_path_in(&crate::decks::deck_of(&window)?, path)
+}
+
+/// `db_get_asset_external_path` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_external_path_in(deck: &DeckKey, path: String) -> Result<Option<String>, String> {
+    with_deck(deck, |conn| {
         let result: rusqlite::Result<Option<String>> = conn.query_row(
             "SELECT external_path FROM assets WHERE path = ?1 AND valid_to IS NULL \
              ORDER BY valid_from DESC LIMIT 1",
@@ -2662,8 +2797,13 @@ pub struct AssetMeta {
 /// Use db_get_asset_meta_by_id when the caller has an asset_id; that's
 /// the correct lookup when multiple assets may share a path label.
 #[tauri::command]
-pub fn db_get_asset_meta_by_path(path: String) -> Result<Option<AssetMeta>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_meta_by_path(window: tauri::WebviewWindow, path: String) -> Result<Option<AssetMeta>, String> {
+    db_get_asset_meta_by_path_in(&crate::decks::deck_of(&window)?, path)
+}
+
+/// `db_get_asset_meta_by_path` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_meta_by_path_in(deck: &DeckKey, path: String) -> Result<Option<AssetMeta>, String> {
+    with_deck(deck, |conn| {
         let result: rusqlite::Result<AssetMeta> = conn.query_row(
             "SELECT asset_id, path, external_path, external_mtime, mime_type, auto_reload, hash, size \
              FROM assets WHERE path = ?1 AND valid_to IS NULL \
@@ -2692,8 +2832,13 @@ pub fn db_get_asset_meta_by_path(path: String) -> Result<Option<AssetMeta>, Stri
 /// db_get_asset_meta_by_path but always unambiguous — preferred by the
 /// renderer/watcher hooks when the element has an assetId binding.
 #[tauri::command]
-pub fn db_get_asset_meta_by_id(asset_id: String) -> Result<Option<AssetMeta>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_meta_by_id(window: tauri::WebviewWindow, asset_id: String) -> Result<Option<AssetMeta>, String> {
+    db_get_asset_meta_by_id_in(&crate::decks::deck_of(&window)?, asset_id)
+}
+
+/// `db_get_asset_meta_by_id` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_meta_by_id_in(deck: &DeckKey, asset_id: String) -> Result<Option<AssetMeta>, String> {
+    with_deck(deck, |conn| {
         let result: rusqlite::Result<AssetMeta> = conn.query_row(
             "SELECT asset_id, path, external_path, external_mtime, mime_type, auto_reload, hash, size \
              FROM assets WHERE asset_id = ?1 AND valid_to IS NULL",
@@ -2731,8 +2876,13 @@ pub struct AssetVersion {
 /// Full version history for an asset_id, newest first. Used by the
 /// Properties panel to show the version timeline + Restore buttons.
 #[tauri::command]
-pub fn db_get_asset_history(asset_id: String) -> Result<Vec<AssetVersion>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_history(window: tauri::WebviewWindow, asset_id: String) -> Result<Vec<AssetVersion>, String> {
+    db_get_asset_history_in(&crate::decks::deck_of(&window)?, asset_id)
+}
+
+/// `db_get_asset_history` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_history_in(deck: &DeckKey, asset_id: String) -> Result<Vec<AssetVersion>, String> {
+    with_deck(deck, |conn| {
         let mut stmt = conn.prepare(
             "SELECT asset_id, valid_from, valid_to, size, hash, mime_type, external_mtime \
              FROM assets WHERE asset_id = ?1 ORDER BY valid_from DESC",
@@ -2762,8 +2912,13 @@ pub fn db_get_asset_history(asset_id: String) -> Result<Vec<AssetVersion>, Strin
 /// global preference). Used by the Properties panel's auto-reload tri-
 /// state toggle.
 #[tauri::command]
-pub fn db_set_asset_auto_reload(asset_id: String, value: Option<String>) -> Result<(), String> {
-    with_db(|conn| {
+pub fn db_set_asset_auto_reload(window: tauri::WebviewWindow, asset_id: String, value: Option<String>) -> Result<(), String> {
+    db_set_asset_auto_reload_in(&crate::decks::deck_of(&window)?, asset_id, value)
+}
+
+/// `db_set_asset_auto_reload` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_set_asset_auto_reload_in(deck: &DeckKey, asset_id: String, value: Option<String>) -> Result<(), String> {
+    with_deck(deck, |conn| {
         conn.execute(
             "UPDATE assets SET auto_reload = ?1 WHERE asset_id = ?2 AND valid_to IS NULL",
             params![&value, &asset_id],
@@ -2774,8 +2929,13 @@ pub fn db_set_asset_auto_reload(asset_id: String, value: Option<String>) -> Resu
 
 /// immediately overwrite the restore on the next disk-event. Transactional.
 #[tauri::command]
-pub fn db_restore_asset_version(asset_id: String, valid_from: String) -> Result<(), String> {
-    with_db(|conn| {
+pub fn db_restore_asset_version(window: tauri::WebviewWindow, asset_id: String, valid_from: String) -> Result<(), String> {
+    db_restore_asset_version_in(&crate::decks::deck_of(&window)?, asset_id, valid_from)
+}
+
+/// `db_restore_asset_version` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_restore_asset_version_in(deck: &DeckKey, asset_id: String, valid_from: String) -> Result<(), String> {
+    with_deck(deck, |conn| {
         let now = timestamp();
         let tx = conn.unchecked_transaction()?;
         // Snapshot the target version's data + metadata.
@@ -2829,8 +2989,13 @@ pub struct LinkedAsset {
 /// external_mtime, reload changed ones) and by the WatcherRegistry to
 /// bootstrap its watch set after a project opens.
 #[tauri::command]
-pub fn db_list_linked_assets() -> Result<Vec<LinkedAsset>, String> {
-    with_db(|conn| {
+pub fn db_list_linked_assets(window: tauri::WebviewWindow) -> Result<Vec<LinkedAsset>, String> {
+    db_list_linked_assets_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_list_linked_assets` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_list_linked_assets_in(deck: &DeckKey) -> Result<Vec<LinkedAsset>, String> {
+    with_deck(deck, |conn| {
         let mut stmt = conn.prepare(
             "SELECT asset_id, path, external_path, external_mtime, auto_reload, size, hash, mime_type \
              FROM assets WHERE valid_to IS NULL AND external_path IS NOT NULL",
@@ -2876,18 +3041,14 @@ pub struct MathCacheEntry {
 /// Insert or update a cached math SVG render.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn db_put_math_svg(
-    key: String,
-    tex: String,
-    bundle: String,
-    display: bool,
-    preamble: String,
-    svg: String,
-    width: Option<String>,
-    height: Option<String>,
-    valign: Option<String>,
-) -> Result<(), String> {
-    with_db(|conn| {
+pub fn db_put_math_svg(window: tauri::WebviewWindow, key: String, tex: String, bundle: String, display: bool, preamble: String, svg: String, width: Option<String>, height: Option<String>, valign: Option<String>) -> Result<(), String> {
+    db_put_math_svg_in(&crate::decks::deck_of(&window)?, key, tex, bundle, display, preamble, svg, width, height, valign)
+}
+
+/// `db_put_math_svg` on an explicit deck (the CLI, tests and other Rust callers).
+#[allow(clippy::too_many_arguments)]
+pub fn db_put_math_svg_in(deck: &DeckKey, key: String, tex: String, bundle: String, display: bool, preamble: String, svg: String, width: Option<String>, height: Option<String>, valign: Option<String>) -> Result<(), String> {
+    with_deck(deck, |conn| {
         conn.execute(
             "INSERT OR REPLACE INTO math_cache (key, tex, bundle, display, preamble, svg, width, height, valign) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -2899,8 +3060,13 @@ pub fn db_put_math_svg(
 
 /// Look up one cached SVG by its key. Returns None if not cached.
 #[tauri::command]
-pub fn db_get_math_svg(key: String) -> Result<Option<MathCacheEntry>, String> {
-    with_db(|conn| {
+pub fn db_get_math_svg(window: tauri::WebviewWindow, key: String) -> Result<Option<MathCacheEntry>, String> {
+    db_get_math_svg_in(&crate::decks::deck_of(&window)?, key)
+}
+
+/// `db_get_math_svg` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_math_svg_in(deck: &DeckKey, key: String) -> Result<Option<MathCacheEntry>, String> {
+    with_deck(deck, |conn| {
         let result: rusqlite::Result<MathCacheEntry> = conn.query_row(
             "SELECT key, tex, bundle, display, preamble, svg, width, height, valign \
              FROM math_cache WHERE key = ?1",
@@ -2927,8 +3093,13 @@ pub fn db_get_math_svg(key: String) -> Result<Option<MathCacheEntry>, String> {
 
 /// Load the entire cache (used at boot to warm the in-memory pool caches).
 #[tauri::command]
-pub fn db_load_math_cache() -> Result<Vec<MathCacheEntry>, String> {
-    with_db(|conn| {
+pub fn db_load_math_cache(window: tauri::WebviewWindow) -> Result<Vec<MathCacheEntry>, String> {
+    db_load_math_cache_in(&crate::decks::deck_of(&window)?)
+}
+
+/// `db_load_math_cache` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_load_math_cache_in(deck: &DeckKey) -> Result<Vec<MathCacheEntry>, String> {
+    with_deck(deck, |conn| {
         let mut stmt = conn.prepare(
             "SELECT key, tex, bundle, display, preamble, svg, width, height, valign FROM math_cache",
         )?;
@@ -2977,6 +3148,7 @@ pub struct AssetCacheVariant {
 /// Synchronous core of [`db_put_asset_cache`]. Exposed `pub(crate)` so
 /// unit tests can hit the SQLite path without going through tokio.
 pub(crate) fn db_put_asset_cache_inner(
+    deck: &DeckKey,
     source_id: String,
     variant: String,
     width: i64,
@@ -2984,7 +3156,7 @@ pub(crate) fn db_put_asset_cache_inner(
     png: Vec<u8>,
     source_hash: Option<String>,
 ) -> Result<(), String> {
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         conn.execute(
             "INSERT OR REPLACE INTO asset_cache (source_id, variant, width, height, png, source_hash) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -3002,6 +3174,7 @@ pub(crate) fn db_put_asset_cache_inner(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn db_put_asset_cache(
+    window: tauri::WebviewWindow,
     source_id: String,
     variant: String,
     width: i64,
@@ -3009,8 +3182,9 @@ pub async fn db_put_asset_cache(
     png: Vec<u8>,
     source_hash: Option<String>,
 ) -> Result<(), String> {
+    let deck = crate::decks::deck_of(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        db_put_asset_cache_inner(source_id, variant, width, height, png, source_hash)
+        db_put_asset_cache_inner(&deck, source_id, variant, width, height, png, source_hash)
     })
     .await
     .map_err(|e| format!("spawn_blocking join: {}", e))?
@@ -3020,13 +3194,13 @@ pub async fn db_put_asset_cache(
 /// tauri::ipc::Response so a 150KB PNG is a 150KB memcpy instead of
 /// ~600KB JSON number array. Empty Response signals cache miss.
 #[tauri::command]
-pub fn db_get_asset_cache_bytes(
-    source_id: String,
-    variant: String,
-    width: i64,
-    height: i64,
-) -> Result<tauri::ipc::Response, String> {
-    with_db(|conn| {
+pub fn db_get_asset_cache_bytes(window: tauri::WebviewWindow, source_id: String, variant: String, width: i64, height: i64) -> Result<tauri::ipc::Response, String> {
+    db_get_asset_cache_bytes_in(&crate::decks::deck_of(&window)?, source_id, variant, width, height)
+}
+
+/// `db_get_asset_cache_bytes` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_cache_bytes_in(deck: &DeckKey, source_id: String, variant: String, width: i64, height: i64) -> Result<tauri::ipc::Response, String> {
+    with_deck(deck, |conn| {
         let result: rusqlite::Result<Vec<u8>> = conn.query_row(
             "SELECT png FROM asset_cache WHERE source_id = ?1 AND variant = ?2 AND width = ?3 AND height = ?4",
             params![&source_id, &variant, width, height],
@@ -3058,6 +3232,7 @@ pub fn db_get_asset_cache_bytes(
 /// re-encoded PNG (empty Vec on cache miss). Exposed `pub(crate)`
 /// so unit tests can drive the SQLite + image pipeline directly.
 pub(crate) fn db_downscale_asset_cache_inner(
+    deck: &DeckKey,
     source_id: String,
     variant: String,
     source_width: i64,
@@ -3070,7 +3245,7 @@ pub(crate) fn db_downscale_asset_cache_inner(
     // db_get_asset_cache_bytes above) — substring matching the
     // stringified error worked but would silently turn cache misses
     // into hard errors if rusqlite ever retypes the Display string.
-    let src_png: Option<Vec<u8>> = with_db(|conn| {
+    let src_png: Option<Vec<u8>> = with_deck(deck, |conn| {
         let r = conn.query_row(
             "SELECT png FROM asset_cache WHERE source_id = ?1 AND variant = ?2 AND width = ?3 AND height = ?4",
             params![&source_id, &variant, source_width, source_height],
@@ -3112,7 +3287,7 @@ pub(crate) fn db_downscale_asset_cache_inner(
 
     // Write target tier to cache so future hits skip the resize via
     // the db_get_asset_cache_bytes fast path.
-    with_db(|conn| {
+    with_deck(deck, |conn| {
         conn.execute(
             "INSERT OR REPLACE INTO asset_cache (source_id, variant, width, height, png, source_hash) \
              VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
@@ -3130,6 +3305,7 @@ pub(crate) fn db_downscale_asset_cache_inner(
 /// CPU-heavy section is pushed onto tokio's blocking pool.
 #[tauri::command]
 pub async fn db_downscale_asset_cache(
+    window: tauri::WebviewWindow,
     source_id: String,
     variant: String,
     source_width: i64,
@@ -3137,8 +3313,9 @@ pub async fn db_downscale_asset_cache(
     target_width: u32,
     target_height: u32,
 ) -> Result<tauri::ipc::Response, String> {
+    let deck = crate::decks::deck_of(&window)?;
     let out_png = tauri::async_runtime::spawn_blocking(move || {
-        db_downscale_asset_cache_inner(source_id, variant, source_width, source_height, target_width, target_height)
+        db_downscale_asset_cache_inner(&deck, source_id, variant, source_width, source_height, target_width, target_height)
     })
     .await
     .map_err(|e| format!("spawn_blocking join: {}", e))??;
@@ -3150,13 +3327,13 @@ pub async fn db_downscale_asset_cache(
 /// metadata fields (variant/hash). New callers should prefer the
 /// bytes form — much cheaper IPC.
 #[tauri::command]
-pub fn db_get_asset_cache(
-    source_id: String,
-    variant: String,
-    width: i64,
-    height: i64,
-) -> Result<Option<AssetCacheEntry>, String> {
-    with_db(|conn| {
+pub fn db_get_asset_cache(window: tauri::WebviewWindow, source_id: String, variant: String, width: i64, height: i64) -> Result<Option<AssetCacheEntry>, String> {
+    db_get_asset_cache_in(&crate::decks::deck_of(&window)?, source_id, variant, width, height)
+}
+
+/// `db_get_asset_cache` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_get_asset_cache_in(deck: &DeckKey, source_id: String, variant: String, width: i64, height: i64) -> Result<Option<AssetCacheEntry>, String> {
+    with_deck(deck, |conn| {
         let result: rusqlite::Result<AssetCacheEntry> = conn.query_row(
             "SELECT source_id, variant, width, height, png, source_hash \
              FROM asset_cache WHERE source_id = ?1 AND variant = ?2 AND width = ?3 AND height = ?4",
@@ -3182,8 +3359,13 @@ pub fn db_get_asset_cache(
 /// pick the best existing render for a requested size before triggering a
 /// fresh one.
 #[tauri::command]
-pub fn db_list_asset_cache_variants(source_id: String) -> Result<Vec<AssetCacheVariant>, String> {
-    with_db(|conn| {
+pub fn db_list_asset_cache_variants(window: tauri::WebviewWindow, source_id: String) -> Result<Vec<AssetCacheVariant>, String> {
+    db_list_asset_cache_variants_in(&crate::decks::deck_of(&window)?, source_id)
+}
+
+/// `db_list_asset_cache_variants` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_list_asset_cache_variants_in(deck: &DeckKey, source_id: String) -> Result<Vec<AssetCacheVariant>, String> {
+    with_deck(deck, |conn| {
         let mut stmt = conn.prepare(
             "SELECT variant, width, height, source_hash FROM asset_cache WHERE source_id = ?1",
         )?;
@@ -3202,8 +3384,13 @@ pub fn db_list_asset_cache_variants(source_id: String) -> Result<Vec<AssetCacheV
 /// Drop every cached render for a source (e.g. after the source file
 /// changed). Returns the number of rows removed.
 #[tauri::command]
-pub fn db_clear_asset_cache(source_id: String) -> Result<i64, String> {
-    with_db(|conn| {
+pub fn db_clear_asset_cache(window: tauri::WebviewWindow, source_id: String) -> Result<i64, String> {
+    db_clear_asset_cache_in(&crate::decks::deck_of(&window)?, source_id)
+}
+
+/// `db_clear_asset_cache` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_clear_asset_cache_in(deck: &DeckKey, source_id: String) -> Result<i64, String> {
+    with_deck(deck, |conn| {
         let n = conn.execute(
             "DELETE FROM asset_cache WHERE source_id = ?1",
             params![&source_id],
@@ -3214,8 +3401,13 @@ pub fn db_clear_asset_cache(source_id: String) -> Result<i64, String> {
 
 /// Update presentation metadata
 #[tauri::command]
-pub fn db_update_presentation(key: String, value: String) -> Result<(), String> {
-    with_db(|conn| {
+pub fn db_update_presentation(window: tauri::WebviewWindow, key: String, value: String) -> Result<(), String> {
+    db_update_presentation_in(&crate::decks::deck_of(&window)?, key, value)
+}
+
+/// `db_update_presentation` on an explicit deck (the CLI, tests and other Rust callers).
+pub fn db_update_presentation_in(deck: &DeckKey, key: String, value: String) -> Result<(), String> {
+    with_deck(deck, |conn| {
         conn.execute(
             "INSERT OR REPLACE INTO presentation (key, value) VALUES (?1, ?2)",
             params![&key, &value],
@@ -3237,14 +3429,40 @@ mod tests {
     fn setup_global_db() {
         let conn = Connection::open_in_memory().unwrap();
         create_schema(&conn).unwrap();
-        let mut db = DB.lock().unwrap();
-        *db = Some(conn);
+        DBS.lock().unwrap().insert(td(), conn);
     }
 
-    /// Tear down the global DB.
+    /// Tear down the test deck's DB.
     fn teardown_global_db() {
-        let mut db = DB.lock().unwrap();
-        *db = None;
+        DBS.lock().unwrap().remove(&td());
+    }
+
+    /// The deck the storage tests work on.
+    fn td() -> DeckKey {
+        DeckKey("test".into())
+    }
+
+    /// #36: each deck window has its own database. Writing one deck never touches
+    /// another, and a closed deck fails cleanly while the other keeps working.
+    #[test]
+    fn two_decks_are_independent() {
+        let a = DeckKey("deck-a".into());
+        let b = DeckKey("deck-b".into());
+        open_memory_db(&a).unwrap();
+        open_memory_db(&b).unwrap();
+        let deck = |title: &str| json!({"title": title, "theme": "white", "config": {},
+            "slides": [{"id": "s1", "layout": "default", "notes": "", "elements": []}]}).to_string();
+        db_import_json_in(&a, deck("Deck A")).unwrap();
+        db_import_json_in(&b, deck("Deck B")).unwrap();
+        assert!(db_load_presentation_in(&a).unwrap().contains("Deck A"));
+        assert!(db_load_presentation_in(&b).unwrap().contains("Deck B"));
+        assert!(!db_load_presentation_in(&b).unwrap().contains("Deck A"));
+
+        close_db(&a).unwrap();
+        let err = db_load_presentation_in(&a).unwrap_err();
+        assert!(err.contains("No database open"), "closed deck: {err}");
+        assert!(db_load_presentation_in(&b).unwrap().contains("Deck B"));
+        close_db(&b).unwrap();
     }
 
     /// A minimal presentation JSON for testing.
@@ -3333,20 +3551,20 @@ mod tests {
         // never got collected (surfaced as an "unused" linked asset). Compact must
         // retire the now-slideless element and reclaim its source.
         setup_global_db();
-        db_add_slide("s1".into(), 0, None).unwrap();
-        db_store_asset("img.png".into(), vec![1, 2, 3], "image/png".into(), Some("ext/img.png".into()), None, Some("A".into()), None, None).unwrap();
-        db_add_element("s1".into(), "e1".into(), "image".into(), "{}".into(), None, Some("A".into()), 0).unwrap();
+        db_add_slide_in(&td(), "s1".into(), 0, None).unwrap();
+        db_store_asset_in(&td(), "img.png".into(), vec![1, 2, 3], "image/png".into(), Some("ext/img.png".into()), None, Some("A".into()), None, None).unwrap();
+        db_add_element_in(&td(), "s1".into(), "e1".into(), "image".into(), "{}".into(), None, Some("A".into()), 0).unwrap();
         // Delete from the slide the way the flush does: close the junction only.
-        db_remove_element_from_slide("s1".into(), "e1".into()).unwrap();
+        db_remove_element_from_slide_in(&td(), "s1".into(), "e1".into()).unwrap();
 
-        let live_before: i64 = with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM elements WHERE id='e1' AND valid_to IS NULL", [], |r| r.get(0))?)).unwrap();
+        let live_before: i64 = with_deck(&td(), |c| Ok(c.query_row("SELECT COUNT(*) FROM elements WHERE id='e1' AND valid_to IS NULL", [], |r| r.get(0))?)).unwrap();
         assert_eq!(live_before, 1, "element row stays live after remove-from-slide (the leak)");
 
-        db_compact(true).unwrap();
+        db_compact_in(&td(), true).unwrap();
 
-        let live_after: i64 = with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM elements WHERE id='e1' AND valid_to IS NULL", [], |r| r.get(0))?)).unwrap();
+        let live_after: i64 = with_deck(&td(), |c| Ok(c.query_row("SELECT COUNT(*) FROM elements WHERE id='e1' AND valid_to IS NULL", [], |r| r.get(0))?)).unwrap();
         assert_eq!(live_after, 0, "compact retires the slideless orphan element");
-        let asset_after: i64 = with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM assets WHERE asset_id='A'", [], |r| r.get(0))?)).unwrap();
+        let asset_after: i64 = with_deck(&td(), |c| Ok(c.query_row("SELECT COUNT(*) FROM assets WHERE asset_id='A'", [], |r| r.get(0))?)).unwrap();
         assert_eq!(asset_after, 0, "its now-unreferenced asset is GC'd");
         teardown_global_db();
     }
@@ -3356,12 +3574,12 @@ mod tests {
         // The retire must NOT touch an element that's still placed (e.g. a shared/synced
         // element with a remaining junction).
         setup_global_db();
-        db_add_slide("s1".into(), 0, None).unwrap();
-        db_store_asset("img.png".into(), vec![1, 2, 3], "image/png".into(), Some("ext/img.png".into()), None, Some("A".into()), None, None).unwrap();
-        db_add_element("s1".into(), "e1".into(), "image".into(), "{}".into(), None, Some("A".into()), 0).unwrap();
-        db_compact(true).unwrap();
-        let live: i64 = with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM elements WHERE id='e1' AND valid_to IS NULL", [], |r| r.get(0))?)).unwrap();
-        let asset: i64 = with_db(|c| Ok(c.query_row("SELECT COUNT(*) FROM assets WHERE asset_id='A'", [], |r| r.get(0))?)).unwrap();
+        db_add_slide_in(&td(), "s1".into(), 0, None).unwrap();
+        db_store_asset_in(&td(), "img.png".into(), vec![1, 2, 3], "image/png".into(), Some("ext/img.png".into()), None, Some("A".into()), None, None).unwrap();
+        db_add_element_in(&td(), "s1".into(), "e1".into(), "image".into(), "{}".into(), None, Some("A".into()), 0).unwrap();
+        db_compact_in(&td(), true).unwrap();
+        let live: i64 = with_deck(&td(), |c| Ok(c.query_row("SELECT COUNT(*) FROM elements WHERE id='e1' AND valid_to IS NULL", [], |r| r.get(0))?)).unwrap();
+        let asset: i64 = with_deck(&td(), |c| Ok(c.query_row("SELECT COUNT(*) FROM assets WHERE asset_id='A'", [], |r| r.get(0))?)).unwrap();
         assert_eq!(live, 1, "on-slide element survives compact");
         assert_eq!(asset, 1, "its asset is kept");
         teardown_global_db();
@@ -3383,23 +3601,21 @@ mod tests {
     fn test_asset_cache_put_get_roundtrip() {
         let conn = Connection::open_in_memory().unwrap();
         create_schema(&conn).unwrap();
-        let mut db = DB.lock().unwrap();
-        *db = Some(conn);
-        drop(db);
+        DBS.lock().unwrap().insert(td(), conn);
         let png = vec![0x89u8, 0x50, 0x4E, 0x47, 1, 2, 3, 4];
-        db_put_asset_cache_inner("a/b.svg".into(), "_".into(), 256, 128, png.clone(), Some("hash1".into())).unwrap();
-        let got = db_get_asset_cache("a/b.svg".into(), "_".into(), 256, 128).unwrap().unwrap();
+        db_put_asset_cache_inner(&td(), "a/b.svg".into(), "_".into(), 256, 128, png.clone(), Some("hash1".into())).unwrap();
+        let got = db_get_asset_cache_in(&td(), "a/b.svg".into(), "_".into(), 256, 128).unwrap().unwrap();
         assert_eq!(got.png, png);
         assert_eq!(got.source_hash.as_deref(), Some("hash1"));
         // Same source, different size — separate row.
         let png2 = vec![0u8; 16];
-        db_put_asset_cache_inner("a/b.svg".into(), "_".into(), 1920, 1080, png2.clone(), None).unwrap();
-        let variants = db_list_asset_cache_variants("a/b.svg".into()).unwrap();
+        db_put_asset_cache_inner(&td(), "a/b.svg".into(), "_".into(), 1920, 1080, png2.clone(), None).unwrap();
+        let variants = db_list_asset_cache_variants_in(&td(), "a/b.svg".into()).unwrap();
         assert_eq!(variants.len(), 2);
         // Clear by source removes both.
-        let n = db_clear_asset_cache("a/b.svg".into()).unwrap();
+        let n = db_clear_asset_cache_in(&td(), "a/b.svg".into()).unwrap();
         assert_eq!(n, 2);
-        assert!(db_get_asset_cache("a/b.svg".into(), "_".into(), 256, 128).unwrap().is_none());
+        assert!(db_get_asset_cache_in(&td(), "a/b.svg".into(), "_".into(), 256, 128).unwrap().is_none());
     }
 
     /// Generate a small valid PNG (32x32 RGBA) for tests that exercise
@@ -3423,9 +3639,9 @@ mod tests {
     fn test_db_downscale_asset_cache_miss_returns_empty() {
         let conn = Connection::open_in_memory().unwrap();
         create_schema(&conn).unwrap();
-        *DB.lock().unwrap() = Some(conn);
+        DBS.lock().unwrap().insert(td(), conn);
 
-        let out = db_downscale_asset_cache_inner(
+        let out = db_downscale_asset_cache_inner(&td(), 
             "no-such-asset".into(), "_".into(),
             1920, 1920, 256, 256,
         ).unwrap();
@@ -3443,17 +3659,17 @@ mod tests {
     fn test_db_downscale_asset_cache_hit_writes_target() {
         let conn = Connection::open_in_memory().unwrap();
         create_schema(&conn).unwrap();
-        *DB.lock().unwrap() = Some(conn);
+        DBS.lock().unwrap().insert(td(), conn);
 
         // Seed FULL-tier cache with a real PNG.
         let full = make_test_png(64, 64);
-        db_put_asset_cache_inner(
+        db_put_asset_cache_inner(&td(), 
             "asset-1".into(), "_".into(), 64, 64,
             full.clone(), None,
         ).unwrap();
 
         // Downscale to a smaller tier.
-        let target = db_downscale_asset_cache_inner(
+        let target = db_downscale_asset_cache_inner(&td(), 
             "asset-1".into(), "_".into(),
             64, 64, 16, 16,
         ).unwrap();
@@ -3465,7 +3681,7 @@ mod tests {
 
         // Critically: the target tier was written back to cache, so the
         // next thumb request hits the cache directly.
-        let cached = db_get_asset_cache("asset-1".into(), "_".into(), 16, 16)
+        let cached = db_get_asset_cache_in(&td(), "asset-1".into(), "_".into(), 16, 16)
             .unwrap()
             .expect("target tier should be in cache after downscale");
         assert_eq!(cached.png, target,
@@ -3529,9 +3745,9 @@ mod tests {
     fn test_import_export_roundtrip() {
         setup_global_db();
 
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
-        let output_str = db_load_presentation().unwrap();
+        let output_str = db_load_presentation_in(&td()).unwrap();
         let output: Value = serde_json::from_str(&output_str).unwrap();
 
         assert_eq!(output["title"], "Test Presentation");
@@ -3655,8 +3871,8 @@ mod tests {
             }]
         }"####).unwrap();
 
-        db_import_json(input.to_string()).unwrap();
-        let output: Value = serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+        db_import_json_in(&td(), input.to_string()).unwrap();
+        let output: Value = serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         assert_eq!(
             output, input,
             "typed presentation fields must survive import/export"
@@ -3670,10 +3886,10 @@ mod tests {
     #[test]
     fn test_get_slides() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
 
         assert_eq!(slides.len(), 2);
         assert_eq!(slides[0]["id"], "slide-1");
@@ -3690,22 +3906,22 @@ mod tests {
     #[test]
     fn test_get_slide_elements() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els.len(), 2);
         assert_eq!(els[0]["id"], "el-1");
         assert_eq!(els[1]["id"], "el-2");
 
         let els2: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-2".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-2".to_string()).unwrap()).unwrap();
         assert_eq!(els2.len(), 1);
         assert_eq!(els2[0]["id"], "el-3");
 
         // Non-existent slide returns empty
         let empty: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("no-such-slide".to_string()).unwrap())
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "no-such-slide".to_string()).unwrap())
                 .unwrap();
         assert_eq!(empty.len(), 0);
 
@@ -3739,11 +3955,11 @@ mod tests {
         })
         .to_string();
 
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
         // One element row, two junction rows
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         let el_count: i32 = c
             .query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL",
@@ -3765,7 +3981,7 @@ mod tests {
 
         // Export should mark both with syncId
         let output: Value =
-            serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+            serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         let s1_els = output["slides"][0]["elements"].as_array().unwrap();
         let s2_els = output["slides"][1]["elements"].as_array().unwrap();
         assert!(s1_els[0].get("syncId").is_some());
@@ -3783,7 +3999,7 @@ mod tests {
     fn synced_element_update_propagates_to_all_slides_via_shared_row() {
         setup_global_db();
         // Two slides, one synced element (same data → one row + two junctions).
-        db_import_json(json!({
+        db_import_json_in(&td(), json!({
             "title": "Sync", "slides": [
                 { "id": "s1", "elements": [
                     { "id": "t1", "type": "text", "syncId": "g", "html": "Hello",
@@ -3795,7 +4011,7 @@ mod tests {
         }).to_string()).unwrap();
 
         // One row; its id is the canonical (first instance) "t1".
-        let canonical: String = with_db(|c| {
+        let canonical: String = with_deck(&td(), |c| {
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL", [], |r| r.get(0))?;
             assert_eq!(n, 1, "synced pair is one row");
@@ -3805,7 +4021,7 @@ mod tests {
         assert_eq!(canonical, "t1");
 
         // Edit + move via the SAME call the flush makes (one row update).
-        db_update_element(
+        db_update_element_in(&td(), 
             "t1".into(),
             json!({ "id": "t1", "type": "text", "html": "Changed",
                     "position": { "x": 130, "y": 140, "width": 400, "height": 80 } }).to_string(),
@@ -3813,7 +4029,7 @@ mod tests {
         ).unwrap();
 
         // Both slides reflect the new content AND position on export.
-        let out: Value = serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+        let out: Value = serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         for s in 0..2 {
             let el = &out["slides"][s]["elements"][0];
             assert_eq!(el["html"], "Changed", "slide {s} content synced");
@@ -3829,14 +4045,14 @@ mod tests {
     #[test]
     fn update_element_missing_id_is_noop() {
         setup_global_db();
-        db_import_json(json!({
+        db_import_json_in(&td(), json!({
             "title": "X", "slides": [ { "id": "s1", "elements": [
                 { "id": "real", "type": "text", "html": "hi",
                   "position": { "x": 0, "y": 0, "width": 1, "height": 1 } } ] } ]
         }).to_string()).unwrap();
         // No row "ghost" → must succeed and change nothing.
-        db_update_element("ghost".into(), json!({ "html": "x" }).to_string(), None, None).unwrap();
-        with_db(|c| {
+        db_update_element_in(&td(), "ghost".into(), json!({ "html": "x" }).to_string(), None, None).unwrap();
+        with_deck(&td(), |c| {
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL", [], |r| r.get(0))?;
             assert_eq!(n, 1, "no phantom row created");
@@ -3851,7 +4067,7 @@ mod tests {
     #[test]
     fn animation_frames_stay_separate_with_shared_linkid() {
         setup_global_db();
-        db_import_json(json!({
+        db_import_json_in(&td(), json!({
             "title": "Anim", "slides": [
                 { "id": "s1", "elements": [
                     { "id": "p1", "type": "demo-piece", "syncId": "g", "linkId": "g",
@@ -3862,7 +4078,7 @@ mod tests {
             ]
         }).to_string()).unwrap();
 
-        with_db(|c| {
+        with_deck(&td(), |c| {
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL", [], |r| r.get(0))?;
             assert_eq!(n, 2, "differing positions must stay separate elements");
@@ -3874,7 +4090,7 @@ mod tests {
         }).unwrap();
 
         // Both positions survive the round-trip.
-        let out: Value = serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+        let out: Value = serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         assert_eq!(out["slides"][0]["elements"][0]["position"]["x"], 491);
         assert_eq!(out["slides"][1]["elements"][0]["position"]["x"], 39);
         teardown_global_db();
@@ -3886,7 +4102,7 @@ mod tests {
     #[test]
     fn animation_frames_backfill_linkid_from_syncid() {
         setup_global_db();
-        db_import_json(json!({
+        db_import_json_in(&td(), json!({
             "title": "Anim2", "slides": [
                 { "id": "s1", "elements": [
                     { "id": "a", "type": "image", "syncId": "grp",
@@ -3896,7 +4112,7 @@ mod tests {
                       "position": { "x": 500, "y": 0, "width": 1, "height": 1 } } ]}
             ]
         }).to_string()).unwrap();
-        with_db(|c| {
+        with_deck(&td(), |c| {
             let linked: i64 = c.query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL AND link_id = 'grp'",
                 [], |r| r.get(0))?;
@@ -3911,7 +4127,7 @@ mod tests {
     #[test]
     fn test_update_element() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         let new_data = json!({
             "id": "el-1", "type": "text",
@@ -3919,17 +4135,17 @@ mod tests {
             "content": "Updated content"
         })
         .to_string();
-        db_update_element("el-1".to_string(), new_data, None, None).unwrap();
+        db_update_element_in(&td(), "el-1".to_string(), new_data, None, None).unwrap();
 
         // Current version has new content
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         let el1 = els.iter().find(|e| e["id"] == "el-1").unwrap();
         assert_eq!(el1["content"], "Updated content");
 
         // Two total versions (original + updated)
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         let total: i32 = c
             .query_row("SELECT COUNT(*) FROM elements WHERE id = 'el-1'", [], |row| row.get(0))
             .unwrap();
@@ -3951,13 +4167,13 @@ mod tests {
     #[test]
     fn test_update_preserves_type() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         let data = json!({ "id": "el-2", "src": "new.png" }).to_string();
-        db_update_element("el-2".to_string(), data, None, None).unwrap();
+        db_update_element_in(&td(), "el-2".to_string(), data, None, None).unwrap();
 
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         let el_type: String = c
             .query_row(
                 "SELECT type FROM elements WHERE id = 'el-2' AND valid_to IS NULL",
@@ -3976,10 +4192,10 @@ mod tests {
     #[test]
     fn test_add_element() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         let data = json!({ "id": "el-new", "type": "arrow", "x1": 0, "y1": 0 }).to_string();
-        db_add_element(
+        db_add_element_in(&td(), 
             "slide-1".to_string(),
             "el-new".to_string(),
             "arrow".to_string(),
@@ -3991,7 +4207,7 @@ mod tests {
         .unwrap();
 
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els.len(), 3);
         assert!(els.iter().any(|e| e["id"] == "el-new"));
 
@@ -4001,10 +4217,10 @@ mod tests {
     #[test]
     fn test_add_element_with_link_id() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         let data = json!({ "id": "el-linked", "type": "text", "content": "linked" }).to_string();
-        db_add_element(
+        db_add_element_in(&td(), 
             "slide-1".to_string(),
             "el-linked".to_string(),
             "text".to_string(),
@@ -4016,7 +4232,7 @@ mod tests {
         .unwrap();
 
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         let linked = els.iter().find(|e| e["id"] == "el-linked").unwrap();
         assert_eq!(linked["linkId"], "link-xyz");
 
@@ -4028,18 +4244,18 @@ mod tests {
     #[test]
     fn test_remove_element_from_slide() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
-        db_remove_element_from_slide("slide-1".to_string(), "el-2".to_string()).unwrap();
+        db_remove_element_from_slide_in(&td(), "slide-1".to_string(), "el-2".to_string()).unwrap();
 
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els.len(), 1);
         assert_eq!(els[0]["id"], "el-1");
 
         // Element row still exists
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         let exists: bool = c
             .query_row(
                 "SELECT COUNT(*) > 0 FROM elements WHERE id = 'el-2' AND valid_to IS NULL",
@@ -4058,7 +4274,7 @@ mod tests {
     #[test]
     fn test_temporal_versioning_multiple_updates() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         for i in 1..=3 {
             let data = json!({
@@ -4066,17 +4282,17 @@ mod tests {
                 "content": format!("Version {}", i)
             })
             .to_string();
-            db_update_element("el-1".to_string(), data, None, None).unwrap();
+            db_update_element_in(&td(), "el-1".to_string(), data, None, None).unwrap();
         }
 
         // Current version is the last
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         let el1 = els.iter().find(|e| e["id"] == "el-1").unwrap();
         assert_eq!(el1["content"], "Version 3");
 
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         // 1 original + 3 updates = 4 total, 1 current, 3 closed
         let total: i32 = c
             .query_row("SELECT COUNT(*) FROM elements WHERE id = 'el-1'", [], |row| row.get(0))
@@ -4100,17 +4316,17 @@ mod tests {
     #[test]
     fn test_compact_deletes_history() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         for i in 1..=3 {
             let data = json!({ "id": "el-1", "type": "text", "content": format!("v{}", i) }).to_string();
-            db_update_element("el-1".to_string(), data, None, None).unwrap();
+            db_update_element_in(&td(), "el-1".to_string(), data, None, None).unwrap();
         }
 
         // History exists
         {
-            let conn = DB.lock().unwrap();
-            let c = conn.as_ref().unwrap();
+            let conn = DBS.lock().unwrap();
+            let c = conn.get(&td()).unwrap();
             let closed: i32 = c
                 .query_row(
                     "SELECT COUNT(*) FROM elements WHERE valid_to IS NOT NULL",
@@ -4121,11 +4337,11 @@ mod tests {
             assert!(closed > 0);
         }
 
-        db_compact(true).unwrap();
+        db_compact_in(&td(), true).unwrap();
 
         // All closed versions gone, current remain
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         let closed: i32 = c
             .query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NOT NULL",
@@ -4155,14 +4371,14 @@ mod tests {
         setup_global_db();
 
         let input = json!({ "title": "Empty", "slides": [] }).to_string();
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         assert_eq!(slides.len(), 0);
 
         let output: Value =
-            serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+            serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         assert_eq!(output["title"], "Empty");
         assert_eq!(output["slides"].as_array().unwrap().len(), 0);
 
@@ -4181,16 +4397,16 @@ mod tests {
             ]
         })
         .to_string();
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
         // Add element to slide 1
         let data = json!({ "id": "shared", "type": "text", "content": "on both" }).to_string();
-        db_add_element("s1".to_string(), "shared".to_string(), "text".to_string(), data, None, None, 0).unwrap();
+        db_add_element_in(&td(), "s1".to_string(), "shared".to_string(), "text".to_string(), data, None, None, 0).unwrap();
 
         // Add junction for slide 2
         {
-            let conn = DB.lock().unwrap();
-            let c = conn.as_ref().unwrap();
+            let conn = DBS.lock().unwrap();
+            let c = conn.get(&td()).unwrap();
             let ts = timestamp();
             c.execute(
                 "INSERT INTO slide_elements (slide_id, element_id, z_order, valid_from, valid_to) VALUES (?1, ?2, ?3, ?4, NULL)",
@@ -4200,18 +4416,18 @@ mod tests {
         }
 
         let els1: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("s1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "s1".to_string()).unwrap()).unwrap();
         let els2: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("s2".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "s2".to_string()).unwrap()).unwrap();
         assert_eq!(els1.len(), 1);
         assert_eq!(els2.len(), 1);
 
         // Remove from s1, should remain on s2
-        db_remove_element_from_slide("s1".to_string(), "shared".to_string()).unwrap();
+        db_remove_element_from_slide_in(&td(), "s1".to_string(), "shared".to_string()).unwrap();
         let els1_after: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("s1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "s1".to_string()).unwrap()).unwrap();
         let els2_after: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("s2".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "s2".to_string()).unwrap()).unwrap();
         assert_eq!(els1_after.len(), 0);
         assert_eq!(els2_after.len(), 1);
 
@@ -4222,9 +4438,9 @@ mod tests {
     fn test_import_clears_previous_data() {
         setup_global_db();
 
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
         let slides1: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         assert_eq!(slides1.len(), 2);
 
         let input2 = json!({
@@ -4232,10 +4448,10 @@ mod tests {
             "slides": [{ "id": "only-slide", "elements": [] }]
         })
         .to_string();
-        db_import_json(input2).unwrap();
+        db_import_json_in(&td(), input2).unwrap();
 
         let slides2: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         assert_eq!(slides2.len(), 1);
         assert_eq!(slides2[0]["id"], "only-slide");
 
@@ -4259,10 +4475,10 @@ mod tests {
             }]
         })
         .to_string();
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
-        let conn = DB.lock().unwrap();
-        let c = conn.as_ref().unwrap();
+        let conn = DBS.lock().unwrap();
+        let c = conn.get(&td()).unwrap();
         let data: String = c
             .query_row(
                 "SELECT data FROM elements WHERE id = 'e1' AND valid_to IS NULL",
@@ -4298,10 +4514,10 @@ mod tests {
         setup_global_db();
 
         let input = json!({ "slides": [] }).to_string();
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
         let output: Value =
-            serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+            serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         assert_eq!(output["title"], "Untitled");
         assert_eq!(output["theme"], "white");
 
@@ -4313,12 +4529,12 @@ mod tests {
     #[test]
     fn test_add_slide() {
         setup_global_db();
-        db_import_json(json!({ "slides": [] }).to_string()).unwrap();
+        db_import_json_in(&td(), json!({ "slides": [] }).to_string()).unwrap();
 
-        db_add_slide("new-s".to_string(), 0, Some("g1".to_string())).unwrap();
+        db_add_slide_in(&td(), "new-s".to_string(), 0, Some("g1".to_string())).unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         assert_eq!(slides.len(), 1);
         assert_eq!(slides[0]["id"], "new-s");
         assert_eq!(slides[0]["groupId"], "g1");
@@ -4332,24 +4548,24 @@ mod tests {
     #[test]
     fn add_element_to_slide_is_junction_only() {
         setup_global_db();
-        db_import_json(json!({ "slides": [{ "id": "s1", "elements": [] },
+        db_import_json_in(&td(), json!({ "slides": [{ "id": "s1", "elements": [] },
                                           { "id": "s2", "elements": [] }] }).to_string()).unwrap();
-        db_add_element("s1".into(), "e1".into(), "text".into(), "{}".into(), None, None, 0).unwrap();
+        db_add_element_in(&td(), "s1".into(), "e1".into(), "text".into(), "{}".into(), None, None, 0).unwrap();
 
         // Link the same element onto s2 — junction only.
-        db_add_element_to_slide("s2".into(), "e1".into(), 0).unwrap();
+        db_add_element_to_slide_in(&td(), "s2".into(), "e1".into(), 0).unwrap();
 
-        let elements: i64 = with_db(|c| c.query_row(
+        let elements: i64 = with_deck(&td(), |c| c.query_row(
             "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL", [], |r| r.get(0))).unwrap();
         assert_eq!(elements, 1, "no new element row — shared");
-        let junctions: i64 = with_db(|c| c.query_row(
+        let junctions: i64 = with_deck(&td(), |c| c.query_row(
             "SELECT COUNT(*) FROM slide_elements WHERE element_id='e1' AND valid_to IS NULL",
             [], |r| r.get(0))).unwrap();
         assert_eq!(junctions, 2, "e1 now on both slides");
 
         // Idempotent: re-adding the same live pair doesn't double-insert.
-        db_add_element_to_slide("s2".into(), "e1".into(), 0).unwrap();
-        let junctions2: i64 = with_db(|c| c.query_row(
+        db_add_element_to_slide_in(&td(), "s2".into(), "e1".into(), 0).unwrap();
+        let junctions2: i64 = with_deck(&td(), |c| c.query_row(
             "SELECT COUNT(*) FROM slide_elements WHERE element_id='e1' AND valid_to IS NULL",
             [], |r| r.get(0))).unwrap();
         assert_eq!(junctions2, 2, "no duplicate junction");
@@ -4359,18 +4575,18 @@ mod tests {
     #[test]
     fn test_delete_slide() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
-        db_delete_slide("slide-1".to_string()).unwrap();
+        db_delete_slide_in(&td(), "slide-1".to_string()).unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         assert_eq!(slides.len(), 1);
         assert_eq!(slides[0]["id"], "slide-2");
 
         // Slide-1 element junctions should also be closed
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els.len(), 0);
 
         teardown_global_db();
@@ -4379,9 +4595,9 @@ mod tests {
     #[test]
     fn test_duplicate_slide() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
-        db_duplicate_slide(
+        db_duplicate_slide_in(&td(), 
             "slide-1".to_string(),
             "slide-1-copy".to_string(),
             2,
@@ -4390,14 +4606,14 @@ mod tests {
         .unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         assert_eq!(slides.len(), 3);
 
         // Duplicated slide should have same elements as source
         let src_els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         let dup_els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1-copy".to_string()).unwrap())
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1-copy".to_string()).unwrap())
                 .unwrap();
         assert_eq!(src_els.len(), dup_els.len());
 
@@ -4407,12 +4623,12 @@ mod tests {
     #[test]
     fn test_move_slide() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
-        db_move_slide("slide-1".to_string(), 5).unwrap();
+        db_move_slide_in(&td(), "slide-1".to_string(), 5).unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         // slide-2 (pos 1) should come first, then slide-1 (pos 5)
         assert_eq!(slides[0]["id"], "slide-2");
         assert_eq!(slides[1]["id"], "slide-1");
@@ -4424,9 +4640,9 @@ mod tests {
     #[test]
     fn test_update_slide_metadata() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
-        db_update_slide(
+        db_update_slide_in(&td(), 
             "slide-1".to_string(),
             None, // position
             Some("Updated notes".to_string()),
@@ -4436,7 +4652,7 @@ mod tests {
         .unwrap();
 
         let slides: Vec<Value> =
-            serde_json::from_str(&db_get_slides().unwrap()).unwrap();
+            serde_json::from_str(&db_get_slides_in(&td()).unwrap()).unwrap();
         let s1 = slides.iter().find(|s| s["id"] == "slide-1").unwrap();
         assert_eq!(s1["notes"], "Updated notes");
         // Per-slide config round-trips:
@@ -4449,13 +4665,13 @@ mod tests {
     #[test]
     fn test_update_z_order() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         // el-1 is z=0, el-2 is z=1; move el-1 to z=10
-        db_update_z_order("slide-1".to_string(), "el-1".to_string(), 10).unwrap();
+        db_update_z_order_in(&td(), "slide-1".to_string(), "el-1".to_string(), 10).unwrap();
 
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         // el-2 (z=1) should come before el-1 (z=10)
         assert_eq!(els[0]["id"], "el-2");
         assert_eq!(els[1]["id"], "el-1");
@@ -4466,26 +4682,26 @@ mod tests {
     #[test]
     fn test_z_order_round_trip() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
 
         // Initial order: el-1 (z=0), el-2 (z=1)
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els[0]["id"], "el-1");
         assert_eq!(els[1]["id"], "el-2");
 
         // Reverse the order: el-2 first, el-1 second
-        db_update_z_order("slide-1".to_string(), "el-1".to_string(), 5).unwrap();
-        db_update_z_order("slide-1".to_string(), "el-2".to_string(), 0).unwrap();
+        db_update_z_order_in(&td(), "slide-1".to_string(), "el-1".to_string(), 5).unwrap();
+        db_update_z_order_in(&td(), "slide-1".to_string(), "el-2".to_string(), 0).unwrap();
 
         // Verify via get_slide_elements
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els[0]["id"], "el-2", "el-2 should be first (z=0)");
         assert_eq!(els[1]["id"], "el-1", "el-1 should be second (z=5)");
 
         // Round-trip: export to JSON and verify order is preserved
-        let json = db_load_presentation().unwrap();
+        let json = db_load_presentation_in(&td()).unwrap();
         let presentation: Value = serde_json::from_str(&json).unwrap();
         let slide1 = &presentation["slides"][0];
         let elements = slide1["elements"].as_array().unwrap();
@@ -4493,9 +4709,9 @@ mod tests {
         assert_eq!(elements[1]["id"], "el-1", "export should preserve z-order: el-1 second");
 
         // Re-import and verify order survives full round-trip
-        db_import_json(json).unwrap();
+        db_import_json_in(&td(), json).unwrap();
         let els: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("slide-1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "slide-1".to_string()).unwrap()).unwrap();
         assert_eq!(els[0]["id"], "el-2", "re-import should preserve z-order: el-2 first");
         assert_eq!(els[1]["id"], "el-1", "re-import should preserve z-order: el-1 second");
 
@@ -4518,10 +4734,10 @@ mod tests {
             ]
         })
         .to_string();
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
         // Free element on s1 (give it a new independent copy)
-        db_free_element(
+        db_free_element_in(&td(), 
             "s1".to_string(),
             "shared".to_string(),
             "freed-el".to_string(),
@@ -4531,15 +4747,15 @@ mod tests {
 
         // s1 should still have exactly 1 element (the freed copy)
         let els1: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("s1".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "s1".to_string()).unwrap()).unwrap();
         assert_eq!(els1.len(), 1);
         // The data is copied from original, so content matches
         assert_eq!(els1[0]["content"], "orig");
 
         // Verify the DB-level element id is "freed-el" (not in data JSON, but in elements table)
         {
-            let conn = DB.lock().unwrap();
-            let c = conn.as_ref().unwrap();
+            let conn = DBS.lock().unwrap();
+            let c = conn.get(&td()).unwrap();
             let freed_exists: bool = c
                 .query_row(
                     "SELECT COUNT(*) > 0 FROM elements WHERE id = 'freed-el' AND valid_to IS NULL",
@@ -4561,7 +4777,7 @@ mod tests {
 
         // s2 still has the original
         let els2: Vec<Value> =
-            serde_json::from_str(&db_get_slide_elements("s2".to_string()).unwrap()).unwrap();
+            serde_json::from_str(&db_get_slide_elements_in(&td(), "s2".to_string()).unwrap()).unwrap();
         assert_eq!(els2.len(), 1);
         assert_eq!(els2[0]["content"], "orig");
 
@@ -4573,41 +4789,41 @@ mod tests {
         setup_global_db();
 
         let data = vec![0x89, 0x50, 0x4E, 0x47]; // PNG magic bytes
-        let asset_id = db_store_asset(
+        let asset_id = db_store_asset_in(&td(), 
             "img/test.png".to_string(), data.clone(), "image/png".to_string(),
             None, None, None, None, None,
         ).unwrap();
         assert!(!asset_id.is_empty(), "should return a generated asset_id");
 
-        let retrieved = db_get_asset("img/test.png".to_string()).unwrap();
+        let retrieved = db_get_asset_in(&td(), "img/test.png".to_string()).unwrap();
         assert_eq!(retrieved, data);
 
         // Dedup: identical content + same asset_id should NOT create a new version.
-        let asset_id_2 = db_store_asset(
+        let asset_id_2 = db_store_asset_in(&td(), 
             "img/test.png".to_string(), data.clone(), "image/png".to_string(),
             None, None, Some(asset_id.clone()), None, None,
         ).unwrap();
         assert_eq!(asset_id, asset_id_2);
-        let history = db_get_asset_history(asset_id.clone()).unwrap();
+        let history = db_get_asset_history_in(&td(), asset_id.clone()).unwrap();
         assert_eq!(history.len(), 1, "no-op write shouldn't create a version");
 
         // Real change: new bytes for same asset_id -> close-old + insert-new.
         let new_data = vec![0x89, 0x50, 0x4E, 0x47, 0x0D];
-        db_store_asset(
+        db_store_asset_in(&td(), 
             "img/test.png".to_string(), new_data.clone(), "image/png".to_string(),
             None, None, Some(asset_id.clone()), None, None,
         ).unwrap();
-        let history = db_get_asset_history(asset_id.clone()).unwrap();
+        let history = db_get_asset_history_in(&td(), asset_id.clone()).unwrap();
         assert_eq!(history.len(), 2, "real change should append a version");
         assert!(history[0].valid_to.is_none(), "newest version is current");
         assert!(history[1].valid_to.is_some(), "older version is closed");
 
         // Restore: bring the older version back as current.
         let older_valid_from = history[1].valid_from.clone();
-        db_restore_asset_version(asset_id.clone(), older_valid_from).unwrap();
+        db_restore_asset_version_in(&td(), asset_id.clone(), older_valid_from).unwrap();
         // Use the bytes-returning helper here, not the Tauri command form
         // (Response doesn't implement Debug/PartialEq so assert_eq! fails).
-        let restored = db_get_asset_bytes_by_id(asset_id.clone()).unwrap();
+        let restored = db_get_asset_bytes_by_id(&td(), asset_id.clone()).unwrap();
         assert_eq!(restored, data, "restore should bring back original bytes");
 
         teardown_global_db();
@@ -4616,12 +4832,12 @@ mod tests {
     #[test]
     fn test_update_presentation_metadata() {
         setup_global_db();
-        db_import_json(json!({ "title": "Old", "slides": [] }).to_string()).unwrap();
+        db_import_json_in(&td(), json!({ "title": "Old", "slides": [] }).to_string()).unwrap();
 
-        db_update_presentation("title".to_string(), "New Title".to_string()).unwrap();
+        db_update_presentation_in(&td(), "title".to_string(), "New Title".to_string()).unwrap();
 
         let output: Value =
-            serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+            serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         assert_eq!(output["title"], "New Title");
 
         teardown_global_db();
@@ -4643,8 +4859,8 @@ mod tests {
         setup_global_db();
 
         // 1. Seed structure + an asset + caches + a stale project id.
-        db_import_json(sample_presentation()).unwrap();
-        with_db(|conn| {
+        db_import_json_in(&td(), sample_presentation()).unwrap();
+        with_deck(&td(), |conn| {
             let now = timestamp();
             conn.execute(
                 "INSERT INTO assets (asset_id, data, mime_type, size, hash, path, valid_from)
@@ -4664,13 +4880,13 @@ mod tests {
             conn.execute("INSERT OR REPLACE INTO _meta (key, value) VALUES ('project_id', 'old-uuid')", [])?;
             Ok(())
         }).unwrap();
-        *PENDING_PROJECT_ID.lock().unwrap() = Some("session-uuid".into());
+        PENDING_PROJECT_ID.lock().unwrap().insert(td(), "session-uuid".into());
 
         // 2. Re-import a different (empty) structure.
-        db_import_json(json!({ "title": "Fresh", "slides": [] }).to_string()).unwrap();
+        db_import_json_in(&td(), json!({ "title": "Fresh", "slides": [] }).to_string()).unwrap();
 
         // 3. Structure reset; assets + caches preserved; identity reset.
-        with_db(|conn| {
+        with_deck(&td(), |conn| {
             let slides: i64 = conn.query_row("SELECT COUNT(*) FROM slides", [], |r| r.get(0))?;
             assert_eq!(slides, 0, "structure should be reset on import");
             let elements: i64 = conn.query_row("SELECT COUNT(*) FROM elements", [], |r| r.get(0))?;
@@ -4689,7 +4905,7 @@ mod tests {
             assert_eq!(pid, 0, "_meta.project_id should be reset on import");
             Ok(())
         }).unwrap();
-        assert!(PENDING_PROJECT_ID.lock().unwrap().is_none(),
+        assert!(PENDING_PROJECT_ID.lock().unwrap().get(&td()).is_none(),
                 "PENDING_PROJECT_ID should be reset after import");
 
         // 4. Schema inventory: STRUCTURE_TABLES ⊂ PER_PROJECT_TABLES, no assets.
@@ -4704,7 +4920,7 @@ mod tests {
         //    be _meta). Forces a deliberate choice when a table is added:
         //    does an import reset it (→ STRUCTURE_TABLES) or preserve it
         //    across imports (like assets)?
-        let all_tables: Vec<String> = with_db(|conn| {
+        let all_tables: Vec<String> = with_deck(&td(), |conn| {
             let mut stmt = conn.prepare(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
             )?;
@@ -4736,8 +4952,8 @@ mod tests {
     #[test]
     fn save_to_file_atomically_replaces_existing() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
-        with_db(|conn| {
+        db_import_json_in(&td(), sample_presentation()).unwrap();
+        with_deck(&td(), |conn| {
             let now = timestamp();
             conn.execute(
                 "INSERT INTO assets (asset_id, data, mime_type, size, hash, path, valid_from)
@@ -4756,14 +4972,14 @@ mod tests {
         std::fs::write(&path, b"GARBAGE, not a database").unwrap();
         std::fs::write(&wal, b"stale wal bytes").unwrap();
 
-        save_to_file(&path_s).unwrap();
+        save_to_file(&td(), &path_s).unwrap();
 
         // No temp file left behind.
         assert!(!std::path::Path::new(&tmp).exists(),
                 "temp file should have been renamed away");
         // The saved file is a VALID deck with our content — proves the
         // garbage was replaced wholesale and no stale -wal corrupted it.
-        let (assets, title): (i64, String) = with_db(|c| {
+        let (assets, title): (i64, String) = with_deck(&td(), |c| {
             let a = c.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))?;
             let t = c.query_row(
                 "SELECT value FROM presentation WHERE key='title'", [], |r| r.get(0))?;
@@ -4773,7 +4989,7 @@ mod tests {
         assert_eq!(title, "Test Presentation");
 
         // Clean shutdown removes the live sidecars; then nothing lingers.
-        close_db().unwrap();
+        close_db(&td()).unwrap();
         assert!(!std::path::Path::new(&wal).exists(),
                 "no -wal should linger after a clean close");
 
@@ -4790,7 +5006,7 @@ mod tests {
     #[test]
     fn export_with_assets_import_roundtrip() {
         setup_global_db();
-        db_import_json(json!({
+        db_import_json_in(&td(), json!({
             "title": "Deck", "slides": [
                 { "id": "s1", "elements": [
                     { "id": "e1", "type": "image", "assetId": "asset-xyz",
@@ -4800,7 +5016,7 @@ mod tests {
         }).to_string()).unwrap();
         // Store an asset with the id the element references.
         let bytes = b"\x89PNG\r\n\x1a\n unique payload bytes".to_vec();
-        with_db(|conn| {
+        with_deck(&td(), |conn| {
             let now = timestamp();
             conn.execute(
                 "INSERT INTO assets (asset_id, data, mime_type, size, hash, path, valid_from)
@@ -4811,9 +5027,9 @@ mod tests {
         }).unwrap();
 
         // Lean export omits assets; with-assets includes them.
-        let lean = db_load_presentation().unwrap();
+        let lean = db_load_presentation_in(&td()).unwrap();
         assert!(!lean.contains("\"assets\""), "lean export must NOT embed assets");
-        let portable = db_export_json_with_assets().unwrap();
+        let portable = db_export_json_with_assets_in(&td()).unwrap();
         let parsed: Value = serde_json::from_str(&portable).unwrap();
         let assets = parsed.get("assets").and_then(|v| v.as_array()).unwrap();
         assert_eq!(assets.len(), 1);
@@ -4824,8 +5040,8 @@ mod tests {
         // Import the portable JSON into a fresh DB; bytes restored exactly.
         teardown_global_db();
         setup_global_db();
-        db_import_json(portable).unwrap();
-        let (n, restored, mime): (i64, Vec<u8>, String) = with_db(|c| {
+        db_import_json_in(&td(), portable).unwrap();
+        let (n, restored, mime): (i64, Vec<u8>, String) = with_deck(&td(), |c| {
             let n = c.query_row("SELECT COUNT(*) FROM assets WHERE valid_to IS NULL", [], |r| r.get(0))?;
             let d = c.query_row(
                 "SELECT data, mime_type FROM assets WHERE asset_id='asset-xyz' AND valid_to IS NULL",
@@ -4870,9 +5086,9 @@ mod tests {
 
         // ---- (a) owner == canonical (first instance "nbA") survives ----
         setup_global_db();
-        db_import_json(deck.to_string()).unwrap();
+        db_import_json_in(&td(), deck.to_string()).unwrap();
         // Canonical is the first instance; sanity-check the dedup happened.
-        let canonical: String = with_db(|c| {
+        let canonical: String = with_deck(&td(), |c| {
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM elements WHERE valid_to IS NULL", [], |r| r.get(0))?;
             assert_eq!(n, 1, "synced pair must collapse to one element row");
@@ -4881,7 +5097,7 @@ mod tests {
         }).unwrap();
         assert_eq!(canonical, "nbA", "canonical is the first instance");
 
-        with_db(|c| {
+        with_deck(&td(), |c| {
             let now = timestamp();
             c.execute(
                 "INSERT INTO assets (asset_id, data, mime_type, size, hash, owner_element_id, valid_from)
@@ -4890,14 +5106,14 @@ mod tests {
             Ok(())
         }).unwrap();
 
-        let portable = db_export_json_with_assets().unwrap();
+        let portable = db_export_json_with_assets_in(&td()).unwrap();
         teardown_global_db();
         setup_global_db();
-        db_import_json(portable).unwrap();
-        let found = db_get_owned_asset_id("nbA".into()).unwrap();
+        db_import_json_in(&td(), portable).unwrap();
+        let found = db_get_owned_asset_id_in(&td(), "nbA".into()).unwrap();
         assert!(found.is_some(),
             "overlay owned by the canonical id MUST survive save→reopen");
-        let data: Vec<u8> = with_db(|c| Ok(c.query_row(
+        let data: Vec<u8> = with_deck(&td(), |c| Ok(c.query_row(
             "SELECT data FROM assets WHERE asset_id = ?1 AND valid_to IS NULL",
             params![found.unwrap()], |r| r.get(0))?)).unwrap();
         assert_eq!(data, ov, "overlay bytes round-trip exactly");
@@ -4923,15 +5139,15 @@ mod tests {
             ]
         });
         setup_global_db();
-        db_import_json(deck_with_ov.to_string()).unwrap();
-        let healed = db_get_owned_asset_id("nbA".into()).unwrap();
+        db_import_json_in(&td(), deck_with_ov.to_string()).unwrap();
+        let healed = db_get_owned_asset_id_in(&td(), "nbA".into()).unwrap();
         assert!(healed.is_some(),
             "overlay owned by the group's syncId must be re-owned to the canonical");
-        let data2: Vec<u8> = with_db(|c| Ok(c.query_row(
+        let data2: Vec<u8> = with_deck(&td(), |c| Ok(c.query_row(
             "SELECT data FROM assets WHERE asset_id = ?1 AND valid_to IS NULL",
             params![healed.unwrap()], |r| r.get(0))?)).unwrap();
         assert_eq!(data2, ov, "healed overlay bytes are intact");
-        assert!(db_get_owned_asset_id("sy".into()).unwrap().is_none(),
+        assert!(db_get_owned_asset_id_in(&td(), "sy".into()).unwrap().is_none(),
             "nothing left owned by the bare syncId after the heal");
         teardown_global_db();
     }
@@ -4945,7 +5161,7 @@ mod tests {
             "title": "X", "slides": [],
             "assets": [ { "assetId": "a1", "mime": "image/png" } ]  // no `data`
         }).to_string();
-        let err = db_import_json(bad).unwrap_err();
+        let err = db_import_json_in(&td(), bad).unwrap_err();
         assert!(err.contains("data") || err.contains("a1"),
                 "error should name the missing field / asset, got: {err}");
         teardown_global_db();
@@ -4961,7 +5177,7 @@ mod tests {
     fn owned_asset_lookup_prefers_content_over_empty_duplicate() {
         setup_global_db();
         let owner = "el-dup";
-        with_db(|conn| {
+        with_deck(&td(), |conn| {
             // Empty stray written LATER (larger valid_from) ...
             conn.execute(
                 "INSERT INTO assets (asset_id, data, mime_type, size, hash, owner_element_id, valid_from)
@@ -4977,7 +5193,7 @@ mod tests {
             Ok(())
         }).unwrap();
         // Latest-first would pick 'empty-dup' (the bug); length-first picks the real one.
-        let got = db_get_owned_asset_id(owner.to_string()).unwrap();
+        let got = db_get_owned_asset_id_in(&td(), owner.to_string()).unwrap();
         assert_eq!(got, Some("real-ov".to_string()),
                    "must recover the content-bearing overlay, not the empty duplicate");
         teardown_global_db();
@@ -4995,8 +5211,8 @@ mod tests {
     fn materialize_fresh_deck_drops_old_assets() {
         // Stand-in for "a file DB with assets is already open".
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
-        with_db(|conn| {
+        db_import_json_in(&td(), sample_presentation()).unwrap();
+        with_deck(&td(), |conn| {
             let now = timestamp();
             conn.execute(
                 "INSERT INTO assets (asset_id, data, mime_type, size, hash, path, valid_from)
@@ -5006,7 +5222,7 @@ mod tests {
             Ok(())
         }).unwrap();
         let before: i64 =
-            with_db(|c| c.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))).unwrap();
+            with_deck(&td(), |c| c.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))).unwrap();
         assert_eq!(before, 1, "precondition: an asset is present");
 
         let path = std::env::temp_dir()
@@ -5014,18 +5230,18 @@ mod tests {
         let path_s = path.to_str().unwrap().to_string();
 
         // The materialize sequence: close → fresh memory → import → save.
-        close_db().unwrap();
-        open_memory_db().unwrap();
-        db_import_json(json!({ "title": "New", "slides": [] }).to_string()).unwrap();
-        save_to_file(&path_s).unwrap();
+        close_db(&td()).unwrap();
+        open_memory_db(&td()).unwrap();
+        db_import_json_in(&td(), json!({ "title": "New", "slides": [] }).to_string()).unwrap();
+        save_to_file(&td(), &path_s).unwrap();
 
         // The saved file (now the open session) carries NONE of the old
         // deck's assets.
         let after: i64 =
-            with_db(|c| c.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))).unwrap();
+            with_deck(&td(), |c| c.query_row("SELECT COUNT(*) FROM assets", [], |r| r.get(0))).unwrap();
         assert_eq!(after, 0, "old assets must NOT survive materializing a fresh deck");
 
-        close_db().unwrap();
+        close_db(&td()).unwrap();
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}-wal", path_s));
         let _ = std::fs::remove_file(format!("{}-shm", path_s));
@@ -5033,7 +5249,7 @@ mod tests {
 
     /// Helper: read the current row's auto_reload for an asset_id.
     fn read_auto_reload(asset_id: &str) -> Option<String> {
-        with_db(|conn| {
+        with_deck(&td(), |conn| {
             conn.query_row(
                 "SELECT auto_reload FROM assets WHERE asset_id = ?1 AND valid_to IS NULL",
                 params![asset_id],
@@ -5053,7 +5269,7 @@ mod tests {
 
         // Insert an asset with auto_reload='off' (e.g. the user just
         // unchecked "Watch this file for changes").
-        let asset_id = db_store_asset(
+        let asset_id = db_store_asset_in(&td(), 
             "chart.svg".into(),
             b"first bytes".to_vec(),
             "image/svg+xml".into(),
@@ -5068,7 +5284,7 @@ mod tests {
         // Watcher-style call: passes autoReload=None (no explicit value)
         // because the watcher doesn't want to touch the setting. The
         // new bytes should be written, but auto_reload must STAY 'off'.
-        db_store_asset(
+        db_store_asset_in(&td(), 
             "chart.svg".into(),
             b"second bytes".to_vec(),
             "image/svg+xml".into(),
@@ -5086,7 +5302,7 @@ mod tests {
 
         // Explicit override still works: caller passes Some('off') →
         // 'off' (no change here, but the code path differs).
-        db_store_asset(
+        db_store_asset_in(&td(), 
             "chart.svg".into(),
             b"third bytes".to_vec(),
             "image/svg+xml".into(),
@@ -5107,7 +5323,7 @@ mod tests {
     fn db_store_asset_fresh_insert_defaults_auto_reload_to_null() {
         setup_global_db();
 
-        let asset_id = db_store_asset(
+        let asset_id = db_store_asset_in(&td(), 
             "fresh.svg".into(),
             b"some bytes".to_vec(),
             "image/svg+xml".into(),
@@ -5131,7 +5347,7 @@ mod tests {
     fn db_store_asset_explicit_override_replaces_preserved_value() {
         setup_global_db();
 
-        let asset_id = db_store_asset(
+        let asset_id = db_store_asset_in(&td(), 
             "chart.svg".into(),
             b"a".to_vec(),
             "image/svg+xml".into(),
@@ -5142,7 +5358,7 @@ mod tests {
         assert_eq!(read_auto_reload(&asset_id), Some("off".into()));
 
         // Explicit Some('on') overrides the preserved 'off'.
-        db_store_asset(
+        db_store_asset_in(&td(), 
             "chart.svg".into(),
             b"b".to_vec(),
             "image/svg+xml".into(),
@@ -5159,7 +5375,7 @@ mod tests {
     /// Helper: read the asset_id column for the current row of an
     /// element. Used by the phase-3 column-promotion tests.
     fn read_element_asset_id(id: &str) -> Option<String> {
-        with_db(|conn| {
+        with_deck(&td(), |conn| {
             conn.query_row(
                 "SELECT asset_id FROM elements WHERE id = ?1 AND valid_to IS NULL",
                 params![id],
@@ -5174,9 +5390,9 @@ mod tests {
     #[test]
     fn db_add_element_writes_asset_id_column() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
         let data = json!({ "id": "el-img", "type": "image", "src": "chart.svg" }).to_string();
-        db_add_element(
+        db_add_element_in(&td(), 
             "slide-1".to_string(),
             "el-img".to_string(),
             "image".to_string(),
@@ -5189,7 +5405,7 @@ mod tests {
 
         // None passes through as NULL.
         let data2 = json!({ "id": "el-text", "type": "text", "content": "hi" }).to_string();
-        db_add_element(
+        db_add_element_in(&td(), 
             "slide-1".to_string(),
             "el-text".to_string(),
             "text".to_string(),
@@ -5205,10 +5421,10 @@ mod tests {
     #[test]
     fn db_update_element_writes_asset_id_column() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
         // sample_presentation has el-1 (text) and el-2 (image src=test.png) on slide-1.
         let new_data = json!({ "id": "el-2", "type": "image", "src": "test.png" }).to_string();
-        db_update_element(
+        db_update_element_in(&td(), 
             "el-2".to_string(),
             new_data,
             None,                       // link_id
@@ -5242,14 +5458,14 @@ mod tests {
                 "notes": "",
             }],
         }).to_string();
-        db_import_json(input).unwrap();
+        db_import_json_in(&td(), input).unwrap();
 
         // Column populated from JSON for the assetId-bearing element.
         assert_eq!(read_element_asset_id("el-img"), Some("asset-A".to_string()));
         assert_eq!(read_element_asset_id("el-no-binding"), None);
 
         // JSON data blob no longer has assetId (stripped on insert).
-        let stored_data: String = with_db(|conn| {
+        let stored_data: String = with_deck(&td(), |conn| {
             conn.query_row(
                 "SELECT data FROM elements WHERE id = 'el-img' AND valid_to IS NULL",
                 [], |row| row.get(0),
@@ -5260,7 +5476,7 @@ mod tests {
                 "assetId should be stripped from data JSON; found in stored: {}", stored_data);
 
         // Export reassembles assetId from the column back into the JSON.
-        let exported: Value = serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+        let exported: Value = serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         let els = exported["slides"][0]["elements"].as_array().unwrap();
         let img = els.iter().find(|e| e["id"] == "el-img").unwrap();
         assert_eq!(img["assetId"], "asset-A");
@@ -5540,9 +5756,9 @@ mod tests {
     #[test]
     fn db_free_element_preserves_asset_id() {
         setup_global_db();
-        db_import_json(sample_presentation()).unwrap();
+        db_import_json_in(&td(), sample_presentation()).unwrap();
         // Re-write el-2 with an asset_id binding first.
-        db_update_element(
+        db_update_element_in(&td(), 
             "el-2".to_string(),
             json!({"id":"el-2","type":"image","src":"test.png"}).to_string(),
             None,
@@ -5551,7 +5767,7 @@ mod tests {
         assert_eq!(read_element_asset_id("el-2"), Some("asset-bound".to_string()));
 
         // Free it (creates a new element id).
-        db_free_element(
+        db_free_element_in(&td(), 
             "slide-1".to_string(),
             "el-2".to_string(),
             "el-2-copy".to_string(),
@@ -5568,16 +5784,16 @@ mod tests {
     /// Helper: count rows in assets / asset_cache for a given asset_id.
     /// Used by the GC tests to assert what survived / what got removed.
     fn count_asset_rows(asset_id: &str) -> i64 {
-        let db = DB.lock().unwrap();
-        let conn = db.as_ref().unwrap();
+        let db = DBS.lock().unwrap();
+        let conn = db.get(&td()).unwrap();
         conn.query_row(
             "SELECT COUNT(*) FROM assets WHERE asset_id = ?1",
             params![asset_id], |row| row.get(0),
         ).unwrap()
     }
     fn count_cache_rows(source_id: &str) -> i64 {
-        let db = DB.lock().unwrap();
-        let conn = db.as_ref().unwrap();
+        let db = DBS.lock().unwrap();
+        let conn = db.get(&td()).unwrap();
         conn.query_row(
             "SELECT COUNT(*) FROM asset_cache WHERE source_id = ?1",
             params![source_id], |row| row.get(0),
@@ -5587,8 +5803,8 @@ mod tests {
     /// Plant a (current + history) asset row pair so the test fixture
     /// looks like a real asset with one prior version.
     fn insert_asset_with_history(asset_id: &str, path: &str) {
-        let db = DB.lock().unwrap();
-        let conn = db.as_ref().unwrap();
+        let db = DBS.lock().unwrap();
+        let conn = db.get(&td()).unwrap();
         let t1 = "2026-05-26T10:00:00.000Z";
         let t2 = "2026-05-27T10:00:00.000Z";
         // Closed history version
@@ -5606,7 +5822,7 @@ mod tests {
     }
 
     fn insert_cache_row(source_id: &str) {
-        db_put_asset_cache_inner(
+        db_put_asset_cache_inner(&td(), 
             source_id.to_string(), "_".to_string(),
             256, 128, vec![0xFFu8; 4], Some("h".to_string()),
         ).unwrap();
@@ -5617,17 +5833,17 @@ mod tests {
     #[test]
     fn db_gc_assets_preserves_referenced_asset() {
         setup_global_db();
-        db_import_json(json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
+        db_import_json_in(&td(), json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
         insert_asset_with_history("asset-keep", "kept.png");
         insert_cache_row("asset-keep");
         // Bind a current element to asset-keep.
-        db_add_element(
+        db_add_element_in(&td(), 
             "s1".to_string(), "el-1".to_string(), "image".to_string(),
             json!({"id":"el-1","type":"image"}).to_string(),
             None, Some("asset-keep".to_string()), 0,
         ).unwrap();
 
-        let result: serde_json::Value = serde_json::from_str(&db_gc_assets().unwrap()).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&db_gc_assets_in(&td()).unwrap()).unwrap();
         assert_eq!(result["removedAssets"], 0, "no orphan to remove");
         assert_eq!(result["removedVersions"], 0);
         assert_eq!(result["removedCacheRows"], 0);
@@ -5643,11 +5859,11 @@ mod tests {
     #[test]
     fn db_gc_assets_removes_orphan() {
         setup_global_db();
-        db_import_json(json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
+        db_import_json_in(&td(), json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
         insert_asset_with_history("asset-orphan", "orphan.png");
         insert_cache_row("asset-orphan");
 
-        let result: serde_json::Value = serde_json::from_str(&db_gc_assets().unwrap()).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&db_gc_assets_in(&td()).unwrap()).unwrap();
         assert_eq!(result["removedAssets"], 1);
         assert_eq!(result["removedVersions"], 2, "current + 1 history version");
         assert_eq!(result["removedCacheRows"], 1);
@@ -5663,18 +5879,18 @@ mod tests {
     #[test]
     fn db_gc_assets_distinguishes_referenced_from_orphan() {
         setup_global_db();
-        db_import_json(json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
+        db_import_json_in(&td(), json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
         insert_asset_with_history("asset-keep", "keep.png");
         insert_asset_with_history("asset-orphan", "orphan.png");
         insert_cache_row("asset-keep");
         insert_cache_row("asset-orphan");
-        db_add_element(
+        db_add_element_in(&td(), 
             "s1".to_string(), "el-1".to_string(), "image".to_string(),
             json!({"id":"el-1","type":"image"}).to_string(),
             None, Some("asset-keep".to_string()), 0,
         ).unwrap();
 
-        let result: serde_json::Value = serde_json::from_str(&db_gc_assets().unwrap()).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&db_gc_assets_in(&td()).unwrap()).unwrap();
         assert_eq!(result["removedAssets"], 1);
         assert_eq!(result["removedVersions"], 2);
         assert_eq!(result["removedCacheRows"], 1);
@@ -5693,11 +5909,11 @@ mod tests {
     #[test]
     fn db_gc_assets_sweeps_legacy_path_keyed_cache() {
         setup_global_db();
-        db_import_json(json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
+        db_import_json_in(&td(), json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
         // Live asset + cache row keyed by the new (assetId) shape.
         insert_asset_with_history("asset-A", "images/x.png");
         insert_cache_row("asset-A");
-        db_add_element(
+        db_add_element_in(&td(), 
             "s1".to_string(), "el-1".to_string(), "image".to_string(),
             json!({"id":"el-1","type":"image"}).to_string(),
             None, Some("asset-A".to_string()), 0,
@@ -5705,7 +5921,7 @@ mod tests {
         // Stale cache row keyed by the OLD (path) shape — orphan now.
         insert_cache_row("images/x.png");
 
-        let result: serde_json::Value = serde_json::from_str(&db_gc_assets().unwrap()).unwrap();
+        let result: serde_json::Value = serde_json::from_str(&db_gc_assets_in(&td()).unwrap()).unwrap();
         assert_eq!(result["removedCacheRows"], 1);
         assert_eq!(count_cache_rows("asset-A"), 1);
         assert_eq!(count_cache_rows("images/x.png"), 0);
@@ -5718,14 +5934,14 @@ mod tests {
     #[test]
     fn db_gc_assets_is_idempotent() {
         setup_global_db();
-        db_import_json(json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
+        db_import_json_in(&td(), json!({"slides":[{"id":"s1","elements":[]}]}).to_string()).unwrap();
         insert_asset_with_history("asset-orphan", "orphan.png");
         insert_cache_row("asset-orphan");
 
-        let first: serde_json::Value = serde_json::from_str(&db_gc_assets().unwrap()).unwrap();
+        let first: serde_json::Value = serde_json::from_str(&db_gc_assets_in(&td()).unwrap()).unwrap();
         assert_eq!(first["removedAssets"], 1);
 
-        let second: serde_json::Value = serde_json::from_str(&db_gc_assets().unwrap()).unwrap();
+        let second: serde_json::Value = serde_json::from_str(&db_gc_assets_in(&td()).unwrap()).unwrap();
         assert_eq!(second["removedAssets"], 0);
         assert_eq!(second["removedVersions"], 0);
         assert_eq!(second["removedCacheRows"], 0);
@@ -5756,12 +5972,12 @@ mod tests {
     #[test]
     fn test_write_slide_upserts_rows_and_sets_junctions_exactly() {
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0)]).unwrap();
+        db_set_slides_in(&td(), vec![sw("s1", 0)]).unwrap();
         let a = ew("A", r#"{"html":"a"}"#, None);
         let b = ew("B", r#"{"html":"b"}"#, Some("L"));
-        db_write_slide("s1".into(), vec![a.clone(), b.clone()]).unwrap();
-        db_write_slide("s1".into(), vec![a.clone(), b.clone()]).unwrap(); // idempotent
-        with_db(|c| {
+        db_write_slide_in(&td(), "s1".into(), vec![a.clone(), b.clone()]).unwrap();
+        db_write_slide_in(&td(), "s1".into(), vec![a.clone(), b.clone()]).unwrap(); // idempotent
+        with_deck(&td(), |c| {
             let rows: i64 = c.query_row("SELECT COUNT(*) FROM elements", [], |r| r.get(0))?;
             assert_eq!(rows, 2, "a second identical write must not add versions");
             let js: Vec<(String, i32)> = c
@@ -5773,8 +5989,8 @@ mod tests {
         })
         .unwrap();
         // drop A, change B's data: B moves to z=0, A's row is left alone
-        db_write_slide("s1".into(), vec![ew("B", r#"{"html":"B2"}"#, Some("L"))]).unwrap();
-        with_db(|c| {
+        db_write_slide_in(&td(), "s1".into(), vec![ew("B", r#"{"html":"B2"}"#, Some("L"))]).unwrap();
+        with_deck(&td(), |c| {
             let live: Vec<(String, i32)> = c
                 .prepare("SELECT element_id, z_order FROM slide_elements WHERE slide_id='s1' AND valid_to IS NULL")?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -5793,8 +6009,8 @@ mod tests {
     #[test]
     fn test_write_slide_rejects_an_element_twice_on_one_slide() {
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0)]).unwrap();
-        let err = db_write_slide("s1".into(), vec![ew("A", "{}", None), ew("A", "{}", None)])
+        db_set_slides_in(&td(), vec![sw("s1", 0)]).unwrap();
+        let err = db_write_slide_in(&td(), "s1".into(), vec![ew("A", "{}", None), ew("A", "{}", None)])
             .unwrap_err();
         assert!(err.contains("appears twice"), "{err}");
         teardown_global_db();
@@ -5803,8 +6019,8 @@ mod tests {
     #[test]
     fn test_write_slide_heals_duplicate_rows_and_junctions() {
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0)]).unwrap();
-        with_db(|c| {
+        db_set_slides_in(&td(), vec![sw("s1", 0)]).unwrap();
+        with_deck(&td(), |c| {
             // Two current versions with distinct timestamps: the shape #195 left in
             // real decks (an undo re-inserting an already-saved row).
             for t in ["t0", "t1"] {
@@ -5814,8 +6030,8 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        db_write_slide("s1".into(), vec![ew("A", "{}", None)]).unwrap();
-        with_db(|c| {
+        db_write_slide_in(&td(), "s1".into(), vec![ew("A", "{}", None)]).unwrap();
+        with_deck(&td(), |c| {
             let rows: i64 = c.query_row(
                 "SELECT COUNT(*) FROM elements WHERE id='A' AND valid_to IS NULL",
                 [],
@@ -5839,8 +6055,8 @@ mod tests {
         // list A once (the lowest z), and A is on one slide, so it is not synced.
         // Listing it twice made every later db_write_slide of that slide fail.
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0)]).unwrap();
-        with_db(|c| {
+        db_set_slides_in(&td(), vec![sw("s1", 0)]).unwrap();
+        with_deck(&td(), |c| {
             c.execute("INSERT INTO elements (id,type,data,link_id,asset_id,valid_from,valid_to) VALUES ('A','text','{}',NULL,NULL,'t0',NULL)", [])?;
             for (z, t) in [(0, "t0"), (1, "t1")] {
                 c.execute("INSERT INTO slide_elements (slide_id,element_id,z_order,valid_from,valid_to) VALUES ('s1','A',?1,?2,NULL)", params![z, t])?;
@@ -5849,8 +6065,8 @@ mod tests {
         })
         .unwrap();
         for json in [
-            db_load_presentation().unwrap(),
-            db_get_state_at("t9".into()).unwrap(),
+            db_load_presentation_in(&td()).unwrap(),
+            db_get_state_at_in(&td(), "t9".into()).unwrap(),
         ] {
             let deck: Value = serde_json::from_str(&json).unwrap();
             let els = deck["slides"][0]["elements"].as_array().unwrap().clone();
@@ -5865,10 +6081,10 @@ mod tests {
         // Loaded elements come back with sorted keys, so the first write after a
         // reopen sends the same data in a different key order: that is no change.
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0)]).unwrap();
-        db_write_slide("s1".into(), vec![ew("A", r#"{"b":1,"a":2}"#, None)]).unwrap();
-        db_write_slide("s1".into(), vec![ew("A", r#"{"a":2,"b":1}"#, None)]).unwrap();
-        with_db(|c| {
+        db_set_slides_in(&td(), vec![sw("s1", 0)]).unwrap();
+        db_write_slide_in(&td(), "s1".into(), vec![ew("A", r#"{"b":1,"a":2}"#, None)]).unwrap();
+        db_write_slide_in(&td(), "s1".into(), vec![ew("A", r#"{"a":2,"b":1}"#, None)]).unwrap();
+        with_deck(&td(), |c| {
             let versions: i64 =
                 c.query_row("SELECT COUNT(*) FROM elements WHERE id='A'", [], |r| {
                     r.get(0)
@@ -5883,11 +6099,11 @@ mod tests {
     #[test]
     fn test_set_slides_upserts_and_closes_missing_slides_with_their_junctions() {
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0), sw("s2", 1)]).unwrap();
-        db_write_slide("s2".into(), vec![ew("A", "{}", None)]).unwrap();
-        db_set_slides(vec![sw("s1", 0), sw("s2", 1)]).unwrap(); // unchanged: no new versions
-        db_set_slides(vec![sw("s1", 0)]).unwrap(); // s2 deleted
-        with_db(|c| {
+        db_set_slides_in(&td(), vec![sw("s1", 0), sw("s2", 1)]).unwrap();
+        db_write_slide_in(&td(), "s2".into(), vec![ew("A", "{}", None)]).unwrap();
+        db_set_slides_in(&td(), vec![sw("s1", 0), sw("s2", 1)]).unwrap(); // unchanged: no new versions
+        db_set_slides_in(&td(), vec![sw("s1", 0)]).unwrap(); // s2 deleted
+        with_deck(&td(), |c| {
             let versions: i64 =
                 c.query_row("SELECT COUNT(*) FROM slides WHERE id='s1'", [], |r| {
                     r.get(0)
@@ -5913,16 +6129,16 @@ mod tests {
     #[test]
     fn test_loader_ignores_junctions_on_deleted_slides() {
         setup_global_db();
-        db_set_slides(vec![sw("s1", 0), sw("s2", 1)]).unwrap();
-        db_write_slide("s1".into(), vec![ew("A", "{}", None)]).unwrap();
+        db_set_slides_in(&td(), vec![sw("s1", 0), sw("s2", 1)]).unwrap();
+        db_write_slide_in(&td(), "s1".into(), vec![ew("A", "{}", None)]).unwrap();
         // a stray live junction on a CLOSED slide (the #199 shape)
-        with_db(|c| {
+        with_deck(&td(), |c| {
             c.execute("UPDATE slides SET valid_to='t9' WHERE id='s2'", [])?;
             c.execute("INSERT INTO slide_elements (slide_id,element_id,z_order,valid_from,valid_to) VALUES ('s2','A',0,'t9',NULL)", [])?;
             Ok(())
         })
         .unwrap();
-        let v: Value = serde_json::from_str(&db_load_presentation().unwrap()).unwrap();
+        let v: Value = serde_json::from_str(&db_load_presentation_in(&td()).unwrap()).unwrap();
         assert!(
             v["slides"][0]["elements"][0].get("syncId").is_none(),
             "A is on one live slide only"

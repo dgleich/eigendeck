@@ -33,6 +33,12 @@ pub fn deck_of_label(label: &str) -> Result<DeckKey, String> {
     if is_deck_label(label) {
         return Ok(DeckKey(label.to_string()));
     }
+    // Today's single presenter and Security windows (bare labels) belong to the
+    // main deck; plan Task 2.2 gives every child window an owner-carrying label
+    // and removes this.
+    if label == "presenter" || label == "security" {
+        return Ok(DeckKey("main".into()));
+    }
     for prefix in CHILD_PREFIXES {
         if let Some(owner) = label.strip_prefix(prefix) {
             if is_deck_label(owner) {
@@ -71,6 +77,14 @@ mod tests {
         assert!(deck_of_label("presenter-settings").is_err());
         assert!(deck_of_label("deck").is_err());
         assert!(deck_of_label("deck-").is_err());
+    }
+
+    #[test]
+    fn todays_single_child_windows_belong_to_main() {
+        // Until child labels carry their owner (plan Task 2.2), the one presenter
+        // and the one Security window belong to the main deck.
+        assert_eq!(deck_of_label("presenter").unwrap().0, "main");
+        assert_eq!(deck_of_label("security").unwrap().0, "main");
     }
 
     #[test]

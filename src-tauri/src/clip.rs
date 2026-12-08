@@ -56,11 +56,12 @@ static INTERNAL_CLIP: Lazy<Mutex<Option<InternalClip>>> = Lazy::new(|| Mutex::ne
 #[tauri::command]
 pub fn clip_copy_asset(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     asset_id: String,
     payload: String,
     mime: String,
 ) -> Result<(), String> {
-    let bytes = storage::db_get_asset_bytes_by_id(asset_id)?;
+    let bytes = storage::db_get_asset_bytes_by_id(&crate::decks::deck_of(&window)?, asset_id)?;
     // System clipboard: put MULTIPLE representations on it (the native format +
     // a PNG raster) so each target app pastes the format it understands —
     // PDF/SVG into Keynote, PNG into apps that only take images. Best effort.
@@ -99,7 +100,8 @@ pub fn clip_peek_internal(app: tauri::AppHandle) -> Result<Option<InternalClipMe
 /// new asset at `path` and return its fresh asset_id + the element payload.
 /// None when the internal clip is empty / has no bytes.
 #[tauri::command]
-pub fn clip_paste_asset(path: String) -> Result<Option<PastedAsset>, String> {
+pub fn clip_paste_asset(window: tauri::WebviewWindow, path: String) -> Result<Option<PastedAsset>, String> {
+    let deck = crate::decks::deck_of(&window)?;
     let (bytes, payload, mime) = {
         let g = INTERNAL_CLIP.lock().map_err(|e| e.to_string())?;
         match g.as_ref() {
@@ -109,7 +111,7 @@ pub fn clip_paste_asset(path: String) -> Result<Option<PastedAsset>, String> {
     };
     // Dedupe by content hash: pasting the same image repeatedly reuses one
     // asset instead of piling up identical copies in the deck.
-    let asset_id = storage::store_asset_deduped(path, bytes, mime.clone())?;
+    let asset_id = storage::store_asset_deduped(&deck, path, bytes, mime.clone())?;
     Ok(Some(PastedAsset { asset_id, payload, mime }))
 }
 

@@ -80,7 +80,7 @@ fn take_launch_file() -> Option<String> {
 
 #[tauri::command]
 fn force_quit() {
-    let _ = storage::close_db();
+    storage::close_all_dbs();
     std::process::exit(0);
 }
 
@@ -1267,8 +1267,10 @@ pub fn run() {
                         }
                     }
                 }
-                tauri::WindowEvent::Destroyed if is_main => {
-                    let _ = storage::close_db();
+                tauri::WindowEvent::Destroyed if decks::is_deck_label(window.label()) => {
+                    if let Ok(deck) = decks::deck_of_label(window.label()) {
+                        let _ = storage::close_db(&deck);
+                    }
                 }
                 _ => {}
             }
