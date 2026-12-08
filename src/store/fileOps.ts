@@ -228,6 +228,8 @@ export async function createProject(): Promise<void> {
   if (!selected) return;
 
   try {
+    // Refuse a file another deck window has open before closing this deck (#36).
+    await invoke('db_check_save_target', { path: selected });
     // Close previous project cleanly before creating new one
     const { closeSqliteProject } = await import('./presentation');
     await closeSqliteProject();
@@ -419,6 +421,8 @@ export async function saveAsProject(): Promise<void> {
   if (!selected) return;
 
   try {
+    // Refuse a file another deck window has open before changing anything (#36).
+    await invoke('db_check_save_target', { path: selected });
     // Self-heal in case boot-time db_open_memory hasn't completed
     // yet — no-op if a DB is already open.
     await invoke('db_open_memory');

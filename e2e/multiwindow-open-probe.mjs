@@ -64,6 +64,18 @@ await openRecent(sid, alias);
 await sleep(2500);
 if ((await handles(sid)).length !== 2) fail('opening A through a symlink made another window');
 console.log('  ✓ an open deck (directly or through a symlink) is not opened twice');
+
+// --- Save As onto a deck open in another window is refused (MW-34) -----------------
+const tauri = (cmd, args) => execA(sid, `const done = arguments[arguments.length - 1];
+  window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)}).then(() => done('ok'), (e) => done('ERR ' + e));`);
+for (const cmd of ['db_check_save_target', 'db_save_as_to_file', 'db_save_to_file']) {
+  const r = await tauri(cmd, { path: A });
+  if (!String(r).includes('open in another window')) fail(`${cmd} onto A from B's window should be refused, got ${r}`);
+}
+await switchTo(sid, hA);
+const tAfter = await texts(sid);
+if ((await deckPath(sid)) !== bare(A) || tAfter.includes('ONLY-IN-B')) fail('deck A changed after a refused save from B');
+console.log('  ✓ saving onto a deck open in another window is refused');
 await quit(sid);
 
 // --- A window with no deck (Welcome) takes the file instead of a new window (MW-3) ---

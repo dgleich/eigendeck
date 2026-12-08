@@ -640,6 +640,26 @@ pub fn db_open(window: tauri::WebviewWindow, path: String) -> Result<(), String>
     })
 }
 
+/// Refuse to write a deck file that another deck window has open (#36, MW-34): a
+/// Save As or New over it would replace a database that window is using. A deck may
+/// still save over its own file.
+fn check_not_open_elsewhere(deck: &DeckKey, path: &str) -> Result<(), String> {
+    match crate::decks::open_deck_for(std::path::Path::new(path)) {
+        Some(other) if &other != deck => Err(format!(
+            "\"{}\" is open in another window. Close it there first, or save under another name.",
+            std::path::Path::new(path).file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Ask before saving to `path` whether another deck window has it open (#36), so New
+/// and Save As can refuse before changing anything in this window.
+#[tauri::command]
+pub fn db_check_save_target(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+    check_not_open_elsewhere(&crate::decks::deck_of(&window)?, &path)
+}
+
 /// After writing a deck file, record it as this deck's open file again: an atomic
 /// save replaces the file, so the identity and lock must move to the new one.
 fn reregister_saved(deck: &DeckKey, path: &str) -> Result<(), String> {
@@ -665,6 +685,7 @@ pub fn db_open_memory(window: tauri::WebviewWindow) -> Result<(), String> {
 pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     crate::fscmds::require_deck_window(&window)?;
     let deck = crate::decks::deck_of(&window)?;
+    check_not_open_elsewhere(&deck, &path)?;
     save_to_file(&deck, &path)?;
     reregister_saved(&deck, &path)
 }
@@ -677,6 +698,7 @@ pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(),
 pub fn db_save_as_to_file(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
     crate::fscmds::require_deck_window(&window)?; // audit C-3: arbitrary-path writer
     let deck = crate::decks::deck_of(&window)?;
+    check_not_open_elsewhere(&deck, &path)?;
     let fresh_id = uuid::Uuid::new_v4().to_string();
     with_deck(&deck, |conn| {
         conn.execute(
@@ -3510,6 +3532,28 @@ mod tests {
             assert!(!ids.iter().any(|id| id.starts_with(other)), "deck {} holds the other deck's elements", deck.0);
         }
         for d in [&a, &b, &c] { let _ = close_db(d); }
+    }
+
+    /// #36 (MW-34): saving to a file another deck window has open is refused, so a
+    /// Save As can never overwrite a database another window is using. A deck may
+    /// still save over its own file.
+    #[test]
+    fn saving_onto_a_deck_open_elsewhere_is_refused() {
+        let dir = std::env::temp_dir().join(format!("eigendeck-saveas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("open.eigendeck");
+        let p = path.to_str().unwrap();
+        let owner = DeckKey("deck-owner".into());
+        let other = DeckKey("deck-other".into());
+        open_memory_db(&owner).unwrap();
+        save_to_file(&owner, p).unwrap();
+        reregister_saved(&owner, p).unwrap();
+        let err = check_not_open_elsewhere(&other, p).unwrap_err();
+        assert!(err.contains("open in another window"), "{err}");
+        assert!(check_not_open_elsewhere(&owner, p).is_ok(), "a deck may save over its own file");
+        close_db(&owner).unwrap();
+        assert!(check_not_open_elsewhere(&other, p).is_ok(), "once closed, the file is free");
     }
 
     /// #36: saving replaces the deck file atomically (a new inode), so the open-deck
