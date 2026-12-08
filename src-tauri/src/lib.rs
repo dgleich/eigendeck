@@ -1,5 +1,6 @@
 
 pub mod storage;
+pub mod decks;
 
 use tauri::menu::{AboutMetadataBuilder, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::image::Image;
