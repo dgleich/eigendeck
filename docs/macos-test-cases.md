@@ -243,12 +243,12 @@ refuse (or close B first after asking); it must never overwrite a database anoth
 has open. Also Save As in A to a new path, then open A's old path: that opens in a new
 window as a separate deck.
 
-### MW-35. Renaming, moving or deleting an open deck's file in Finder
+### MW-35. Renaming, moving or deleting an open deck's file in Finder (general, #216)
 While a deck is open, rename it in Finder, move it to another folder, and move it to the
 Trash. Check what the window title, the next save and Open Recent do, and that no edits are
 lost (a save must not silently write to a deleted file or recreate a stray copy).
 
-### MW-36. The deck file changed by someone else
+### MW-36. The deck file changed by someone else (general, #216)
 While a deck is open, let a sync service replace its file with another version. The window
 must notice and offer to reload or keep the open version, not keep writing over it.
 
@@ -298,10 +298,10 @@ edits as it does today; another deck's edits never reach A's presenter.
 Present deck A on a projector while deck B is open, then unplug the projector. A's
 presentation recovers to the main screen or ends; B is unaffected.
 
-### MW-47. Copying from a slide while presenting
-Copy a slide from deck A's speaker view during a talk and paste it into deck B. Either it
-works like any copy or copying is disabled while presenting; check which and that it never
-disturbs the talk.
+### MW-47. Cmd+C while presenting (general, #216)
+Press Cmd+C during a talk of deck A, then paste into deck B. The copy handler does not check
+whether a presentation runs, so this probably copies the current slide today; check it
+against the behaviour #216 decides, and that it never disturbs the talk.
 
 ## Quitting, crashing and saving
 

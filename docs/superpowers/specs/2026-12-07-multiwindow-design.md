@@ -163,14 +163,14 @@ its version, the asset collision rules and the size limit. The macOS cases (shar
 Window menu, Dock, NSPasteboard, Universal Clipboard, quit and crash, Finder) wait for the
 macOS test driver.
 
-## Open questions for review
+## Open question for review
 
-These came out of the edge cases and need a decision before planning:
+Reopening windows after a relaunch (MW-40): restore every deck that was open, which is the
+macOS convention, or open only the most recent?
 
-1. Reopening windows after a relaunch (MW-40): restore every deck that was open, or open
-   only the most recent?
-2. Copying from the speaker view during a talk (MW-47): allowed like any copy, or disabled?
-3. A deck file renamed, moved or deleted in Finder while open (MW-35): follow the file to its
-   new place where macOS allows, and warn on the next save if it was deleted?
-4. A deck file replaced by a sync service while open (MW-36): offer to reload, or keep the
-   open version and save it under a new name?
+## Outside this design
+
+What happens when an open deck's file is renamed, moved, deleted or replaced by a sync
+service, and whether Cmd+C should copy while a presentation runs, are questions for the app
+as it is today, with or without several windows. They are tracked in #216 (test cases MW-35,
+MW-36 and MW-47).
