@@ -243,7 +243,7 @@ fn two_decks_are_independent() {
 - Modify: `src/store/fileOps.ts` (`openProject`, `openRecentProject` call `open_deck`, passing the current window as `replace_label` only when it holds an untouched new deck), `src/App.tsx` (boot reads its own pending file)
 - Create: `e2e/multiwindow-open-probe.mjs` (MW-1, MW-2, MW-3)
 
-Behaviour (spec, "Opening a deck"): already open → focus that window; `replace_label` given → open in that window; otherwise create `deck-<uuid8>` (same size as the front window, offset by 30 px) whose frontend opens the pending path on boot.
+Behaviour (spec, "Opening a deck"): already open → focus that window; `replace_label` given → open in that window; otherwise create `deck-<uuid8>` (same size as the front window, offset by 30 px) whose frontend opens the pending path on boot. Window titles are the deck title, plus the folder name when two open decks share a file name (MW-4).
 
 - [ ] **Step 1: Failing e2e probe**: open deck A, then B through the open-deck path; expect two window handles, each with its own `__eigendeck` store title; edit both, undo in one, check the other; open A again and expect no third handle and A focused; from a fresh untouched deck, open C and expect it to replace, not add.
 - [ ] **Step 2: Run**; fails (second open replaces the first).
@@ -325,7 +325,7 @@ Behaviour (spec, "Opening a deck"): already open → focus that window; `replace
 ### Task 5.4: Paste imports assets: what was copied (Review Focus 4)
 
 **Files:**
-- Modify: `src-tauri/src/clip.rs` (new `clip_import_assets(window, clip) -> { remap: {old: new}, missing: n }`: for each asset in the clip, skip if the target holds the same id and hash; else take it from the source deck when its token matches an open deck (`decks::OPEN`) or the file at `source.path` opened read-only has that token, and only when the hash matches; else from the bundle (cache file, then the macOS flavor); else count it missing; an id taken in the target with other bytes gets a new id)
+- Modify: `src-tauri/src/clip.rs` (new `clip_import_assets(window, clip) -> { remap: {old: new}, missing: n }`: for each asset in the clip, skip if the target holds the same id and hash; else take it from the source deck when its token matches an open deck (`decks::OPEN`) or the file at `source.path` opened read-only has that token, and only when the hash matches; else from the bundle (cache file, then the macOS flavor); else count it missing; an id taken in the target with other bytes gets a new id; a watched (linked) asset arrives as an embedded copy, never with its external path, and the target's trust settings are not touched; a bundle is size-checked before it is opened and each asset's declared type is checked against its bytes)
 - Modify: `src/lib/pasteClip.ts` (cross-deck slide and element paste calls it, applies `remap`, drops sync and cross-slide links that leave the copied set, keeps links among copied slides, then inserts; shows the "could not bring over N items" message)
 - Test: Rust unit tests for every branch (same deck, open source, closed source, source edited after copy so the hash differs, source replaced by another deck at the same path, id collision, bundle only, nothing); e2e `multiwindow-copy-probe.mjs` (MW-5, MW-6, MW-7 within limit, MW-8, MW-25, MW-26, MW-30, MW-32).
 
