@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the app's own windows. Only the labels the app creates are listed, so a stray window label cannot inherit these core and plugin permissions (also the #184 command-line prerequisite). The patterns cover multiwindow (#36): deck-* deck windows, and presenter-* and security-* child windows whose label carries their owner deck (the bare presenter and security labels remain until every child window carries its owner). This governs the listed core and plugin permissions only; custom app commands (write_file and the like) are caller-authorized separately: require_deck_window in fscmds.rs confines the arbitrary-path filesystem commands to deck editor windows. The CLI export reuses the main window navigated to export-cli.html, so it needs no separate label.",
-  "windows": ["main", "deck-*", "presenter", "presenter-*", "security", "security-*", "settings"],
+  "description": "Capability for the app's own windows. Only the labels the app creates are listed, so a stray window label cannot inherit these core and plugin permissions (also the #184 command-line prerequisite). The patterns cover multiwindow (#36): deck-* deck windows, and presenter-* and security-* child windows whose label carries their owner deck. This governs the listed core and plugin permissions only; custom app commands (write_file and the like) are caller-authorized separately: require_deck_window in fscmds.rs confines the arbitrary-path filesystem commands to deck editor windows. The CLI export reuses the main window navigated to export-cli.html, so it needs no separate label.",
+  "windows": ["main", "deck-*", "presenter-*", "security-*", "settings"],
   "permissions": [
     "core:default",
     "core:window:default",

@@ -1259,15 +1259,22 @@ pub fn run() {
                         // Ask the frontend if there are unsaved changes.
                         let _ = window.emit("check-close", ());
                         api.prevent_close();
-                    } else {
-                        // Presenter window closing → tell the main window to
-                        // leave the dual-screen speaker view; let it close.
-                        if let Some(main) = window.app_handle().get_webview_window("main") {
-                            let _ = main.emit("presenter:closed", ());
+                    } else if window.label().starts_with("presenter-") {
+                        // A presenter window closing tells only its own deck window
+                        // to leave the dual-screen speaker view (#36); let it close.
+                        if let Ok(owner) = decks::deck_of_label(window.label()) {
+                            let _ = window.app_handle().emit_to(owner.0.as_str(), "presenter:closed", ());
                         }
                     }
                 }
                 tauri::WindowEvent::Destroyed if decks::is_deck_label(window.label()) => {
+                    // A deck window going away takes its presenter and Security
+                    // windows with it, so none is left talking to a closed deck.
+                    for child in decks::child_labels(window.label()) {
+                        if let Some(w) = window.app_handle().get_webview_window(&child) {
+                            let _ = w.close();
+                        }
+                    }
                     if let Ok(deck) = decks::deck_of_label(window.label()) {
                         let _ = storage::close_db(&deck);
                     }

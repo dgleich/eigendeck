@@ -10,7 +10,7 @@
  */
 import { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
-import { listen, emitTo } from '@tauri-apps/api/event';
+import { emitTo } from '@tauri-apps/api/event';
 import type { Presentation } from './types/presentation';
 import { PresentMode } from './components/PresentMode';
 import { usePresentationStore } from './store/presentation';
@@ -18,6 +18,7 @@ import { initRuntime } from './lib/runtime';
 import { warmMathCacheFromSqlite } from './lib/mathjaxRenderer';
 import { installCoverageBeacon } from './lib/coverageBeacon';
 import './App.css';
+import { listenHere, ownerLabel } from './lib/windowLabels';
 
 // E2E coverage: this window has its own window.__coverage__; stream it to the
 // collector so the presenter/PresentMode code it exercises is measured (no-op in
@@ -35,7 +36,7 @@ function PresenterApp() {
   useEffect(() => {
     const unsubs: (() => void)[] = [];
     (async () => {
-      unsubs.push(await listen<{ presentation: Presentation; currentIndex: number; projectPath: string | null; windowed?: boolean }>(
+      unsubs.push(await listenHere<{ presentation: Presentation; currentIndex: number; projectPath: string | null; windowed?: boolean }>(
         'presenter:init', async (event) => {
           // Warm the math cache from the shared DB so PresentMode's text
           // renders from cached SVGs (cold projector would otherwise re-render
@@ -51,19 +52,19 @@ function PresenterApp() {
           setWindowed(!!event.payload.windowed);
           setReady(true);
         }));
-      unsubs.push(await listen<{ index: number }>('presenter:goto', (event) => {
+      unsubs.push(await listenHere<{ index: number }>('presenter:goto', (event) => {
         setIndex(event.payload.index);
       }));
-      unsubs.push(await listen<{ presentation: Presentation }>('presenter:update', (event) => {
+      unsubs.push(await listenHere<{ presentation: Presentation }>('presenter:update', (event) => {
         usePresentationStore.setState({ presentation: event.payload.presentation });
       }));
-      await emitTo('main', 'presenter:ready', {});
+      await emitTo(ownerLabel(), 'presenter:ready', {});
     })();
     return () => { unsubs.forEach((fn) => fn()); };
   }, []);
 
   const onExit = async () => {
-    await emitTo('main', 'presenter:closed', {});
+    await emitTo(ownerLabel(), 'presenter:closed', {});
     const { getCurrentWindow } = await import('@tauri-apps/api/window');
     await getCurrentWindow().close();
   };
@@ -71,7 +72,7 @@ function PresenterApp() {
   // Keyboard/clicker focused on the projector window: forward the requested
   // slide to the main (speaker) window, which owns the index and echoes back a
   // presenter:goto. Single source of truth — the projector never sets its own.
-  const onNavigate = (target: number) => { void emitTo('main', 'presenter:nav', { index: target }); };
+  const onNavigate = (target: number) => { void emitTo(ownerLabel(), 'presenter:nav', { index: target }); };
 
   if (!ready) {
     return (

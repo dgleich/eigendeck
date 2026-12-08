@@ -66,6 +66,7 @@ import { selectAllTarget } from './lib/selectAll';
 import type { PasteRep } from './lib/pasteAs';
 import { buildEmbeddedFontFacesCSS } from './lib/fonts';
 import { getMissingAssets } from './lib/missingAssets';
+import { childLabel, listenHere } from './lib/windowLabels';
 
 // Wire built-in element types into the sync/link lifecycle registry once, at
 // module load — before any free/merge action can fire.
@@ -1456,10 +1457,12 @@ function App() {
         // re-sends the updated deck so the window rebuilds. One channel, one action switch.
         const reinit = async () => {
           const st = usePresentationStore.getState();
-          await emitTo('security', 'security:init', { presentation: st.presentation, projectPath: st.projectPath });
+          await emitTo(childLabel('security'), 'security:init', { presentation: st.presentation, projectPath: st.projectPath });
           await tauriEmit('eigendeck:security-changed'); // sidebar re-checks trust/watch
         };
-        unlistenReq = await tauriListen<{ action: string }>('eigendeck:security-request', async (e) => {
+        // Only this deck window's own Security window sends here (#36), so listen on
+        // this window, not app-wide, or another deck's request would act on this one.
+        unlistenReq = await listenHere<{ action: string }>('eigendeck:security-request', async (e) => {
           try {
             switch (e.payload?.action) {
               case 'trust': {  // "Trust this deck": mint token + createTrustedDeck, persist, reinit

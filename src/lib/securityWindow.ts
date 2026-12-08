@@ -7,14 +7,15 @@
 
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { createAppWindow } from './appWindow';
-import { listen, emitTo } from '@tauri-apps/api/event';
+import { emitTo } from '@tauri-apps/api/event';
 import { usePresentationStore } from '../store/presentation';
+import { childLabel, listenHere } from './windowLabels';
 
 export async function openSecurityWindow(): Promise<void> {
   const store = usePresentationStore.getState();
   const payload = { presentation: store.presentation, projectPath: store.projectPath };
 
-  const existing = await WebviewWindow.getByLabel('security');
+  const existing = await WebviewWindow.getByLabel(childLabel('security'));
   if (existing) {
     // Raise it to the top: unminimize (if minimized) + show (if hidden) + focus.
     // These require core:window:allow-{unminimize,show,set-focus} in the capability
@@ -24,7 +25,7 @@ export async function openSecurityWindow(): Promise<void> {
     await existing.unminimize();
     await existing.show();
     await existing.setFocus();
-    await emitTo('security', 'security:init', payload);
+    await emitTo(childLabel('security'), 'security:init', payload);
     return;
   }
 
@@ -38,11 +39,11 @@ export async function openSecurityWindow(): Promise<void> {
   // The 1500ms timer is a FALLBACK for a missed ready event only — it no-ops once
   // the handshake has already sent.
   let sent = false;
-  const sendInit = () => { if (sent) return; sent = true; void emitTo('security', 'security:init', payload).catch(() => {}); };
-  const unlisten = await listen('security:ready', () => sendInit());
+  const sendInit = () => { if (sent) return; sent = true; void emitTo(childLabel('security'), 'security:init', payload).catch(() => {}); };
+  const unlisten = await listenHere('security:ready', () => sendInit());
   setTimeout(() => { unlisten(); }, 15000);
 
-  createAppWindow('security', {
+  createAppWindow(childLabel('security'), {
     url: '/security.html',
     title: 'Security & linked files',
     width: 760,

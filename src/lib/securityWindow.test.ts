@@ -80,7 +80,7 @@ describe('openSecurityWindow — existing window branch', () => {
 
     await openSecurityWindow();
 
-    expect(h.getByLabel).toHaveBeenCalledWith('security');
+    expect(h.getByLabel).toHaveBeenCalledWith('security-main');
     expect(win.unminimize).toHaveBeenCalledTimes(1);
     expect(win.show).toHaveBeenCalledTimes(1);
     expect(win.setFocus).toHaveBeenCalledTimes(1);
@@ -91,7 +91,7 @@ describe('openSecurityWindow — existing window branch', () => {
       .toBeLessThan(win.setFocus.mock.invocationCallOrder[0]);
 
     expect(h.emitTo).toHaveBeenCalledTimes(1);
-    expect(h.emitTo).toHaveBeenCalledWith('security', 'security:init', EXPECTED_PAYLOAD);
+    expect(h.emitTo).toHaveBeenCalledWith('security-main', 'security:init', EXPECTED_PAYLOAD);
 
     // Focus branch returns early: no listener, no new window.
     expect(h.listen).not.toHaveBeenCalled();
@@ -124,7 +124,7 @@ describe('openSecurityWindow — create new window branch', () => {
     await openSecurityWindow();
 
     const call = (h.ctor.mock.calls as unknown[][])[0];
-    expect(call[0]).toBe('security');
+    expect(call[0]).toBe('security-main');
     expect(call[1]).toEqual({
       url: '/security.html',
       title: 'Security & linked files',
@@ -143,7 +143,7 @@ describe('openSecurityWindow — create new window branch', () => {
     await Promise.resolve(); // let the emitTo microtask settle
 
     expect(h.emitTo).toHaveBeenCalledTimes(1);
-    expect(h.emitTo).toHaveBeenCalledWith('security', 'security:init', EXPECTED_PAYLOAD);
+    expect(h.emitTo).toHaveBeenCalledWith('security-main', 'security:init', EXPECTED_PAYLOAD);
   });
 
   it('is idempotent: a second ready event does not re-init (the sent guard)', async () => {
@@ -172,7 +172,7 @@ describe('openSecurityWindow — create new window branch', () => {
     readyHandler!();
     await Promise.resolve();
 
-    expect(h.emitTo).toHaveBeenCalledWith('security', 'security:init', {
+    expect(h.emitTo).toHaveBeenCalledWith('security-main', 'security:init', {
       presentation: { id: 'other' },
       projectPath: null,
     });
@@ -190,7 +190,7 @@ describe('openSecurityWindow — timers', () => {
 
     vi.advanceTimersByTime(1);
     expect(h.emitTo).toHaveBeenCalledTimes(1);
-    expect(h.emitTo).toHaveBeenCalledWith('security', 'security:init', EXPECTED_PAYLOAD);
+    expect(h.emitTo).toHaveBeenCalledWith('security-main', 'security:init', EXPECTED_PAYLOAD);
   });
 
   it('the fallback is a no-op once the handshake already sent (still exactly one init)', async () => {

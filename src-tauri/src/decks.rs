@@ -28,16 +28,15 @@ pub fn child_label(kind: &str, owner: &str) -> String {
     format!("{kind}-{owner}")
 }
 
+/// The labels of every child window a deck window can have.
+pub fn child_labels(owner: &str) -> [String; 2] {
+    CHILD_PREFIXES.map(|p| format!("{p}{owner}"))
+}
+
 /// The deck a window label belongs to: itself for a deck window, its owner for a child.
 pub fn deck_of_label(label: &str) -> Result<DeckKey, String> {
     if is_deck_label(label) {
         return Ok(DeckKey(label.to_string()));
-    }
-    // Today's single presenter and Security windows (bare labels) belong to the
-    // main deck; plan Task 2.2 gives every child window an owner-carrying label
-    // and removes this.
-    if label == "presenter" || label == "security" {
-        return Ok(DeckKey("main".into()));
     }
     for prefix in CHILD_PREFIXES {
         if let Some(owner) = label.strip_prefix(prefix) {
@@ -80,11 +79,18 @@ mod tests {
     }
 
     #[test]
-    fn todays_single_child_windows_belong_to_main() {
-        // Until child labels carry their owner (plan Task 2.2), the one presenter
-        // and the one Security window belong to the main deck.
-        assert_eq!(deck_of_label("presenter").unwrap().0, "main");
-        assert_eq!(deck_of_label("security").unwrap().0, "main");
+    fn bare_child_labels_have_no_deck() {
+        // Every child window carries its owner in its label (plan Task 2.2).
+        assert!(deck_of_label("presenter").is_err());
+        assert!(deck_of_label("security").is_err());
+    }
+
+    #[test]
+    fn a_deck_windows_children() {
+        assert_eq!(
+            child_labels("deck-a1"),
+            ["presenter-deck-a1", "security-deck-a1"]
+        );
     }
 
     #[test]

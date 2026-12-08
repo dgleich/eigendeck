@@ -11,7 +11,7 @@
 // window's Settings are routed to the main window by event (its store is the live deck).
 
 import { useEffect, useState, useCallback, Fragment } from 'react';
-import { emit } from '@tauri-apps/api/event';
+import { emit, emitTo } from '@tauri-apps/api/event';
 import { usePresentationStore, getDeckToken } from '../store/presentation';
 import {
   buildDeckSecurityReport, approveOne, approveDirectory, reconfirmThisDeck, revokeApproval,
@@ -20,6 +20,7 @@ import {
 import { buildDemoNetReport, type DemoNetReportEntry } from '../lib/demoNetReport';
 import { usePreference } from '../lib/preferences';
 import { OVERRIDDEN_DIM, overriddenLabel } from '../lib/overriddenStyle';
+import { ownerLabel } from '../lib/windowLabels';
 
 const STATE_STYLE: Record<RowState, { label: string; color: string; bg: string }> = {
   approved:  { label: 'Watched',     color: '#166534', bg: '#dcfce7' },
@@ -149,7 +150,9 @@ export function SecurityWindowApp(): React.ReactElement {
   // `security:request` channel; it runs the action, saves, and re-sends security:init —
   // which remounts this window (resetting `busy`). The setTimeout is only a fallback for
   // the (rare) case that reply never arrives. See App.tsx's security-request handler.
-  const request = (action: 'trust' | 'watch' | 'open-settings') => emit('eigendeck:security-request', { action });
+  // Sent to this window's own deck window only (#36): with several decks open, a
+  // request must never reach (and trust or watch) another deck.
+  const request = (action: 'trust' | 'watch' | 'open-settings') => emitTo(ownerLabel(), 'eigendeck:security-request', { action });
   const doTrust = async () => { setBusy(true); await request('trust'); setTimeout(() => setBusy(false), 4000); };
   const doWatchDeck = async () => { setBusy(true); await request('watch'); setTimeout(() => setBusy(false), 4000); };
   const doOpenSettings = () => { void request('open-settings'); };

@@ -6,7 +6,6 @@
  * navigation controls.
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { usePresentationStore } from '../store/presentation';
 import { getSlideNumber } from '../types/presentation';
 import { navigatePresenter, closePresenterWindow, swapPresenterDisplay, zoomPresenter } from '../lib/multiMonitor';
@@ -14,6 +13,7 @@ import { clamp01 } from '../lib/clamp01';
 import { availableMonitors } from '@tauri-apps/api/window';
 import { SlideThumbnail } from './SlideThumbnail';
 import { ASSET_TIER } from '../lib/assetCache';
+import { listenHere } from '../lib/windowLabels';
 
 export function SpeakerMode() {
   const { presentation, setPresenting } = usePresentationStore();
@@ -94,7 +94,7 @@ export function SpeakerMode() {
   // The projector window forwards its own keyboard/clicker presses here (it
   // doesn't own the index). Drive the same goTo so both windows stay in sync.
   useEffect(() => {
-    const unlistenP = listen<{ index: number }>('presenter:nav', (e) => goTo(e.payload.index));
+    const unlistenP = listenHere<{ index: number }>('presenter:nav', (e) => goTo(e.payload.index));
     return () => { unlistenP.then((fn) => fn()); };
   }, [goTo]);
 

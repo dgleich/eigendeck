@@ -10,13 +10,14 @@
  */
 import { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
-import { listen, emit } from '@tauri-apps/api/event';
+import { emitTo } from '@tauri-apps/api/event';
 import type { Presentation } from './types/presentation';
 import { usePresentationStore } from './store/presentation';
 import { SecurityWindowApp } from './components/SecurityPanel';
 import { initRuntime } from './lib/runtime';
 import { installCoverageBeacon } from './lib/coverageBeacon';
 import './styles/chip.css';
+import { listenHere, ownerLabel } from './lib/windowLabels';
 
 initRuntime();
 // E2E coverage: this window's own __coverage__ → collector (no-op in normal builds).
@@ -33,7 +34,7 @@ function SecurityRoot(): React.ReactElement {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     (async () => {
-      unlisten = await listen<{ presentation: Presentation; projectPath: string | null }>(
+      unlisten = await listenHere<{ presentation: Presentation; projectPath: string | null }>(
         'security:init',
         async (event) => {
           usePresentationStore.setState({
@@ -49,8 +50,8 @@ function SecurityRoot(): React.ReactElement {
           setInitKey((k) => k + 1);
         },
       );
-      // Signal the main window we're mounted and listening.
-      await emit('security:ready');
+      // Signal our deck window (only it) that we're mounted and listening.
+      await emitTo(ownerLabel(), 'security:ready');
     })();
     return () => { unlisten?.(); };
   }, []);

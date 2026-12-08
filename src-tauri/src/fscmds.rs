@@ -290,10 +290,10 @@ mod tests {
     /// #36: reading linked files is also allowed from a deck's own child windows.
     #[test]
     fn deck_and_child_windows_may_read() {
-        for label in ["main", "deck-a1", "presenter-main", "security-deck-a1", "presenter", "security"] {
+        for label in ["main", "deck-a1", "presenter-main", "security-deck-a1"] {
             assert!(check_deck_or_child_label(label).is_ok(), "{label} should be allowed");
         }
-        for label in ["settings", "presenter-settings", "other"] {
+        for label in ["settings", "presenter", "security", "presenter-settings", "other"] {
             assert!(check_deck_or_child_label(label).is_err(), "{label} must not read");
         }
     }
