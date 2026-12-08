@@ -53,9 +53,195 @@ pub fn deck_of(window: &tauri::WebviewWindow) -> Result<DeckKey, String> {
     deck_of_label(window.label())
 }
 
+// ---------------------------------------------------------------------------
+// Open decks, by file (#36). A deck is identified by the file itself, not the
+// path string, so a symlink, a hard link or a different letter case on a
+// case-insensitive disk can never open one deck in two windows. While a deck is
+// open its file carries an advisory lock (Unix), so a second copy of Eigendeck
+// cannot write to it. Windows locks block every other handle, SQLite's own
+// included, so there the lock is skipped and only this registry applies.
+
+use once_cell::sync::Lazy;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+/// The identity of a file: device and inode on Unix, the lowercased full path on
+/// Windows (whose disks ignore letter case).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileId(String);
+
+pub fn file_id(path: &Path) -> Result<FileId, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).map_err(|e| e.to_string())?;
+        Ok(FileId(format!("{}:{}", m.dev(), m.ino())))
+    }
+    #[cfg(not(unix))]
+    {
+        let c = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        Ok(FileId(c.to_string_lossy().to_lowercase()))
+    }
+}
+
+/// Why a deck file could not be registered as open.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Already open in another window of this app (that deck window).
+    AlreadyOpen(DeckKey),
+    /// Locked by another copy of Eigendeck.
+    LockedElsewhere,
+    Io(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::AlreadyOpen(d) => write!(f, "already open in window \"{}\"", d.0),
+            OpenError::LockedElsewhere => write!(f, "open in another copy of Eigendeck"),
+            OpenError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+struct OpenDeck {
+    file: FileId,
+    /// Held open so the advisory lock lasts as long as the deck is open.
+    _lock: Option<std::fs::File>,
+}
+
+static OPEN: Lazy<Mutex<HashMap<DeckKey, OpenDeck>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// The deck window that has this file open, if any.
+pub fn open_deck_for(path: &Path) -> Option<DeckKey> {
+    let id = file_id(path).ok()?;
+    let open = OPEN.lock().unwrap();
+    open.iter()
+        .find(|(_, d)| d.file == id)
+        .map(|(k, _)| k.clone())
+}
+
+/// Record that `deck` now has `path` open, and lock the file. Refuses a file that
+/// another deck window has open or another copy of Eigendeck has locked. A deck
+/// registering a new file (Save As) releases its old one.
+pub fn register_open(deck: &DeckKey, path: &Path) -> Result<(), OpenError> {
+    let id = file_id(path).map_err(OpenError::Io)?;
+    let mut open = OPEN.lock().unwrap();
+    if let Some((other, _)) = open.iter().find(|(k, d)| d.file == id && *k != deck) {
+        return Err(OpenError::AlreadyOpen(other.clone()));
+    }
+    if open.get(deck).is_some_and(|d| d.file == id) {
+        return Ok(()); // already ours (reopen, save in place)
+    }
+    let lock = lock_file(path)?;
+    open.insert(
+        deck.clone(),
+        OpenDeck {
+            file: id,
+            _lock: lock,
+        },
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn lock_file(path: &Path) -> Result<Option<std::fs::File>, OpenError> {
+    let f = std::fs::File::open(path).map_err(|e| OpenError::Io(e.to_string()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(OpenError::LockedElsewhere),
+        Err(std::fs::TryLockError::Error(e)) => Err(OpenError::Io(e.to_string())),
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_file(_path: &Path) -> Result<Option<std::fs::File>, OpenError> {
+    Ok(None)
+}
+
+/// Forget that `deck` has a file open and release its lock.
+pub fn unregister_open(deck: &DeckKey) {
+    OPEN.lock().unwrap().remove(deck);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_deck_file(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("eigendeck-decks-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("talk.eigendeck");
+        std::fs::write(&p, b"deck").unwrap();
+        p
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_same_file_through_a_symlink_or_hard_link_is_one_file() {
+        let p = temp_deck_file("links");
+        let dir = p.parent().unwrap();
+        std::os::unix::fs::symlink(&p, dir.join("alias.eigendeck")).unwrap();
+        std::fs::hard_link(&p, dir.join("hard.eigendeck")).unwrap();
+        std::fs::write(dir.join("other.eigendeck"), b"deck").unwrap();
+        let id = file_id(&p).unwrap();
+        assert_eq!(file_id(&dir.join("alias.eigendeck")).unwrap(), id);
+        assert_eq!(file_id(&dir.join("hard.eigendeck")).unwrap(), id);
+        assert_ne!(file_id(&dir.join("other.eigendeck")).unwrap(), id);
+    }
+
+    #[test]
+    fn a_deck_file_opens_in_one_window_only() {
+        let p = temp_deck_file("once");
+        let a = DeckKey("deck-oa".into());
+        let b = DeckKey("deck-ob".into());
+        register_open(&a, &p).unwrap();
+        assert_eq!(open_deck_for(&p), Some(a.clone()));
+        match register_open(&b, &p) {
+            Err(OpenError::AlreadyOpen(d)) => assert_eq!(d, a),
+            other => panic!("expected AlreadyOpen, got {other:?}"),
+        }
+        // Registering again from the same window is fine (reopen, save in place).
+        register_open(&a, &p).unwrap();
+        unregister_open(&a);
+        assert_eq!(open_deck_for(&p), None);
+        register_open(&b, &p).unwrap();
+        unregister_open(&b);
+    }
+
+    #[test]
+    fn a_deck_locked_by_another_copy_of_eigendeck_is_refused() {
+        let p = temp_deck_file("locked");
+        let other_app = std::fs::File::open(&p).unwrap();
+        other_app.try_lock().unwrap();
+        let a = DeckKey("deck-la".into());
+        assert!(matches!(
+            register_open(&a, &p),
+            Err(OpenError::LockedElsewhere)
+        ));
+        drop(other_app);
+        register_open(&a, &p).unwrap();
+        // While registered, the file is locked against another copy of the app.
+        let late = std::fs::File::open(&p).unwrap();
+        assert!(late.try_lock().is_err());
+        unregister_open(&a);
+        assert!(late.try_lock().is_ok());
+    }
+
+    #[test]
+    fn saving_under_a_new_name_releases_the_old_file() {
+        let old = temp_deck_file("save-as-old");
+        let new = temp_deck_file("save-as-new");
+        let a = DeckKey("deck-sa".into());
+        register_open(&a, &old).unwrap();
+        register_open(&a, &new).unwrap();
+        assert_eq!(open_deck_for(&old), None);
+        assert_eq!(open_deck_for(&new), Some(a.clone()));
+        unregister_open(&a);
+    }
 
     #[test]
     fn deck_windows_are_their_own_deck() {

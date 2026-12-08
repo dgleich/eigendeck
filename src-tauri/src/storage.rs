@@ -442,6 +442,7 @@ pub fn close_all_dbs() {
 
 /// Close a deck's database, checkpointing WAL for clean single file
 pub fn close_db(deck: &DeckKey) -> SqlResult<()> {
+    crate::decks::unregister_open(deck);
     let conn = DBS.lock().unwrap().remove(deck);
     if let Some(conn) = conn {
         // Only checkpoint if it's a file-backed DB (not in-memory)
@@ -630,7 +631,26 @@ fn persist_pending_project_id(deck: &DeckKey, conn: &Connection) -> SqlResult<()
 #[tauri::command]
 pub fn db_open(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     crate::fscmds::require_deck_window(&window)?;
-    open_db(&crate::decks::deck_of(&window)?, &path).map_err(|e| e.to_string())
+    let deck = crate::decks::deck_of(&window)?;
+    // One window per deck file, locked against other copies of Eigendeck (#36).
+    crate::decks::register_open(&deck, std::path::Path::new(&path)).map_err(|e| e.to_string())?;
+    open_db(&deck, &path).map_err(|e| {
+        crate::decks::unregister_open(&deck);
+        e.to_string()
+    })
+}
+
+/// After writing a deck file, record it as this deck's open file again: an atomic
+/// save replaces the file, so the identity and lock must move to the new one.
+fn reregister_saved(deck: &DeckKey, path: &str) -> Result<(), String> {
+    match crate::decks::register_open(deck, std::path::Path::new(path)) {
+        Err(e @ crate::decks::OpenError::AlreadyOpen(_)) => Err(e.to_string()),
+        Err(e) => {
+            eprintln!("[decks] saved {path} but could not re-lock it: {e}");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 /// Open an in-memory database (used on app start before first save)
@@ -644,7 +664,9 @@ pub fn db_open_memory(window: tauri::WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub fn db_save_to_file(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     crate::fscmds::require_deck_window(&window)?;
-    save_to_file(&crate::decks::deck_of(&window)?, &path)
+    let deck = crate::decks::deck_of(&window)?;
+    save_to_file(&deck, &path)?;
+    reregister_saved(&deck, &path)
 }
 
 /// Save the current DB to a new file as a FORK: the saved file gets a
@@ -666,6 +688,7 @@ pub fn db_save_as_to_file(window: tauri::WebviewWindow, path: String) -> Result<
     // Clear any pending — the fresh id is now persisted in the in-memory DB
     PENDING_PROJECT_ID.lock().unwrap().remove(&deck);
     save_to_file(&deck, &path)?;
+    reregister_saved(&deck, &path)?;
     Ok(fresh_id)
 }
 
@@ -3487,6 +3510,31 @@ mod tests {
             assert!(!ids.iter().any(|id| id.starts_with(other)), "deck {} holds the other deck's elements", deck.0);
         }
         for d in [&a, &b, &c] { let _ = close_db(d); }
+    }
+
+    /// #36: saving replaces the deck file atomically (a new inode), so the open-deck
+    /// registry and the lock must follow the new file, or a second window could
+    /// open the same deck after its first save.
+    #[test]
+    fn saving_in_place_keeps_the_deck_registered_and_locked() {
+        let dir = std::env::temp_dir().join(format!("eigendeck-save-reg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("talk.eigendeck");
+        let p = path.to_str().unwrap();
+        let deck = DeckKey("deck-save".into());
+        open_memory_db(&deck).unwrap();
+        save_to_file(&deck, p).unwrap();
+        reregister_saved(&deck, p).unwrap();
+        let before = crate::decks::file_id(&path).unwrap();
+        save_to_file(&deck, p).unwrap(); // save in place: atomic replace
+        reregister_saved(&deck, p).unwrap();
+        assert_ne!(crate::decks::file_id(&path).unwrap(), before, "atomic save should replace the file");
+        assert_eq!(crate::decks::open_deck_for(&path), Some(deck.clone()));
+        let other_app = std::fs::File::open(&path).unwrap();
+        assert!(other_app.try_lock().is_err(), "the saved file should be locked");
+        close_db(&deck).unwrap();
+        assert!(other_app.try_lock().is_ok(), "closing releases the lock");
     }
 
     /// #36: each deck window has its own database. Writing one deck never touches
