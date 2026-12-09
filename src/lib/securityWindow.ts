@@ -3,7 +3,8 @@
 // Mirrors the presenter-window pattern (src/lib/multiMonitor.ts): create a
 // WebviewWindow pointing at security.html, wait for its `security:ready` handshake,
 // then push the current deck (presentation + projectPath) via `security:init` so the
-// window's store can build the report. Focuses the existing window if already open.
+// window's store can build the report. Each deck window has its own Security window
+// (#36), labelled for its owner and titled with the deck; opening it again focuses it.
 
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { createAppWindow } from './appWindow';
@@ -11,9 +12,17 @@ import { emitTo } from '@tauri-apps/api/event';
 import { usePresentationStore } from '../store/presentation';
 import { childLabel, listenHere } from './windowLabels';
 
+/** The Security window's title: names its deck by title, else by file name. */
+export function securityWindowTitle(deckTitle: string | undefined, projectPath: string | null): string {
+  const file = projectPath?.split(/[\\/]/).pop()?.replace(/\.eigendeck$/, '');
+  const name = deckTitle?.trim() || file;
+  return name ? `Security & linked files — ${name}` : 'Security & linked files';
+}
+
 export async function openSecurityWindow(): Promise<void> {
   const store = usePresentationStore.getState();
   const payload = { presentation: store.presentation, projectPath: store.projectPath };
+  const title = securityWindowTitle(store.presentation.title, store.projectPath);
 
   const existing = await WebviewWindow.getByLabel(childLabel('security'));
   if (existing) {
@@ -25,6 +34,7 @@ export async function openSecurityWindow(): Promise<void> {
     await existing.unminimize();
     await existing.show();
     await existing.setFocus();
+    await existing.setTitle(title);  // the deck may have been renamed since it opened
     await emitTo(childLabel('security'), 'security:init', payload);
     return;
   }
@@ -45,7 +55,7 @@ export async function openSecurityWindow(): Promise<void> {
 
   createAppWindow(childLabel('security'), {
     url: '/security.html',
-    title: 'Security & linked files',
+    title,
     width: 760,
     height: 660,
     resizable: true,

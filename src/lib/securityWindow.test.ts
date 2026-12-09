@@ -29,9 +29,10 @@ vi.mock('../store/presentation', () => ({
   usePresentationStore: { getState: h.getState },
 }));
 
-import { openSecurityWindow } from './securityWindow';
+import { openSecurityWindow, securityWindowTitle } from './securityWindow';
 
-const PRESENTATION = { id: 'deck-1', slides: [] };
+const PRESENTATION = { id: 'deck-1', title: 'Spectral Talk', slides: [] };
+const TITLE = 'Security & linked files — Spectral Talk';
 const PROJECT_PATH = '/decks/talk.eigendeck';
 const EXPECTED_PAYLOAD = { presentation: PRESENTATION, projectPath: PROJECT_PATH };
 
@@ -45,6 +46,7 @@ function existingWindowStub() {
     unminimize: vi.fn().mockResolvedValue(undefined),
     show: vi.fn().mockResolvedValue(undefined),
     setFocus: vi.fn().mockResolvedValue(undefined),
+    setTitle: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -84,6 +86,8 @@ describe('openSecurityWindow — existing window branch', () => {
     expect(win.unminimize).toHaveBeenCalledTimes(1);
     expect(win.show).toHaveBeenCalledTimes(1);
     expect(win.setFocus).toHaveBeenCalledTimes(1);
+    // The deck may have been renamed since the window opened.
+    expect(win.setTitle).toHaveBeenCalledWith(TITLE);
     // Order: unminimize before show before setFocus.
     expect(win.unminimize.mock.invocationCallOrder[0])
       .toBeLessThan(win.show.mock.invocationCallOrder[0]);
@@ -127,7 +131,7 @@ describe('openSecurityWindow — create new window branch', () => {
     expect(call[0]).toBe('security-main');
     expect(call[1]).toEqual({
       url: '/security.html',
-      title: 'Security & linked files',
+      title: TITLE,
       width: 760,
       height: 660,
       resizable: true,
@@ -212,5 +216,18 @@ describe('openSecurityWindow — timers', () => {
     expect(unlisten).not.toHaveBeenCalled();
     vi.advanceTimersByTime(15000);
     expect(unlisten).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('securityWindowTitle (#36: one Security window per deck, named for it)', () => {
+  it('names the deck by its title', () => {
+    expect(securityWindowTitle('Spectral Talk', '/decks/talk')).toBe('Security & linked files — Spectral Talk');
+  });
+  it('falls back to the file name when the deck has no title', () => {
+    expect(securityWindowTitle('', '/decks/talk')).toBe('Security & linked files — talk');
+    expect(securityWindowTitle('  ', '/decks/talk.eigendeck')).toBe('Security & linked files — talk');
+  });
+  it('is the plain name for a deck with neither title nor file', () => {
+    expect(securityWindowTitle('', null)).toBe('Security & linked files');
   });
 });

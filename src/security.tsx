@@ -18,6 +18,7 @@ import { initRuntime } from './lib/runtime';
 import { installCoverageBeacon } from './lib/coverageBeacon';
 import './styles/chip.css';
 import { listenHere, ownerLabel } from './lib/windowLabels';
+import { securityWindowTitle } from './lib/securityWindow';
 
 initRuntime();
 // E2E coverage: this window's own __coverage__ → collector (no-op in normal builds).
@@ -41,6 +42,7 @@ function SecurityRoot(): React.ReactElement {
             presentation: event.payload.presentation,
             projectPath: event.payload.projectPath,
           });
+          document.title = securityWindowTitle(event.payload.presentation.title, event.payload.projectPath);
           // The main window may have just mutated the shared ledger (e.g. trusted
           // the deck in response to our request). Drop our stale cache so the
           // remounted report — and any approve/revoke we then do — reads fresh.
