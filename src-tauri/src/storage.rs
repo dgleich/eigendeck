@@ -355,9 +355,42 @@ pub fn open_db(deck: &DeckKey, path: &str) -> SqlResult<()> {
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
+    refuse_newer_format(&conn)?;
     create_schema(&conn)?;
     DBS.lock().unwrap().insert(deck.clone(), conn);
     Ok(())
+}
+
+/// Refuse a deck written by a newer Eigendeck, whose file format this build does
+/// not know. Without this, `create_schema` stamped the file with this build's
+/// older version and the session went on writing to it (MW-37).
+fn refuse_newer_format(conn: &Connection) -> SqlResult<()> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(());
+    }
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM _meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match version.and_then(|v| v.trim().parse::<i32>().ok()) {
+        Some(v) if v > SCHEMA_VERSION => Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(format!(
+                "this presentation was saved by a newer version of Eigendeck \
+                 (file format {v}; this version reads up to {SCHEMA_VERSION}). \
+                 Update Eigendeck to open it."
+            )),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Open an in-memory SQLite database (used before first save).
@@ -3681,6 +3714,38 @@ mod tests {
             )
             .unwrap();
         assert_eq!(version, "3");
+    }
+
+    #[test]
+    fn a_deck_from_a_newer_eigendeck_is_refused_and_left_unchanged() {
+        let path = std::env::temp_dir().join(format!("eigendeck-newer-{}.eigendeck", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = Connection::open(&path).unwrap();
+            create_schema(&conn).unwrap();
+            conn.execute("UPDATE _meta SET value = '99' WHERE key = 'schema_version'", []).unwrap();
+        }
+        let deck = DeckKey("deck-newer".into());
+        let err = open_db(&deck, path.to_str().unwrap()).unwrap_err().to_string();
+        assert!(err.contains("newer version of Eigendeck"), "{err}");
+        assert!(!DBS.lock().unwrap().contains_key(&deck));
+        let conn = Connection::open(&path).unwrap();
+        let v: String = conn
+            .query_row("SELECT value FROM _meta WHERE key = 'schema_version'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, "99", "the newer deck's format version must not be rewritten");
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn decks_of_this_format_or_without_a_version_still_open() {
+        let conn = Connection::open_in_memory().unwrap();
+        refuse_newer_format(&conn).unwrap();
+        create_schema(&conn).unwrap();
+        refuse_newer_format(&conn).unwrap();
+        conn.execute("UPDATE _meta SET value = '2' WHERE key = 'schema_version'", []).unwrap();
+        refuse_newer_format(&conn).unwrap();
     }
 
     #[test]
