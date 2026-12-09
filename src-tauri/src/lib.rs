@@ -1114,6 +1114,8 @@ pub fn run() {
             deckwindows::deck_close_ready,
             deckwindows::take_restore_notes,
             menu_action,
+            deckwindows::begin_presenting,
+            deckwindows::end_presenting,
             youtube_shim_base,
             storage::db_open,
             storage::db_open_memory,
@@ -1311,6 +1313,7 @@ pub fn run() {
                 tauri::WindowEvent::Destroyed if decks::is_deck_label(window.label()) => {
                     // A deck window going away takes its presenter and Security
                     // windows with it, so none is left talking to a closed deck.
+                    deckwindows::forget_presenting(window.label());
                     for child in decks::child_labels(window.label()) {
                         if let Some(w) = window.app_handle().get_webview_window(&child) {
                             let _ = w.close();

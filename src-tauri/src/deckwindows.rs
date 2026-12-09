@@ -356,9 +356,77 @@ pub fn open_empty_window(app: &AppHandle) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// One presentation at a time (#36, plan Task 4.2). Each deck window presents its
+// own deck; while one does, another deck asking to present is refused with a
+// message. Closing a presenting deck window ends its talk.
+
+/// The deck window presenting right now, if any.
+static PRESENTING: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+
+/// Take the presenting slot for `deck`, unless another deck that still exists holds it.
+fn try_claim(
+    current: &mut Option<String>,
+    deck: &str,
+    still_open: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    match current.as_deref() {
+        Some(other) if other != deck && still_open(other) => Err(
+            "Another deck is presenting right now. Stop that talk before presenting this one."
+                .into(),
+        ),
+        _ => {
+            *current = Some(deck.to_string());
+            Ok(())
+        }
+    }
+}
+
+/// Start presenting this window's deck, if no other deck is presenting.
+#[tauri::command]
+pub fn begin_presenting(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    let deck = decks::deck_of(&window)?;
+    try_claim(&mut PRESENTING.lock().unwrap(), &deck.0, |l| {
+        app.get_webview_window(l).is_some()
+    })
+}
+
+/// This window's deck stopped presenting.
+#[tauri::command]
+pub fn end_presenting(window: tauri::WebviewWindow) {
+    if let Ok(deck) = decks::deck_of(&window) {
+        forget_presenting(&deck.0);
+    }
+}
+
+/// Free the presenting slot if `deck` holds it (its talk ended or its window closed).
+pub fn forget_presenting(deck: &str) {
+    let mut p = PRESENTING.lock().unwrap();
+    if p.as_deref() == Some(deck) {
+        *p = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_deck_presents_at_a_time() {
+        let mut slot = None;
+        let open = |_: &str| true;
+        assert!(try_claim(&mut slot, "main", open).is_ok());
+        assert!(
+            try_claim(&mut slot, "main", open).is_ok(),
+            "claiming again is fine"
+        );
+        let err = try_claim(&mut slot, "deck-b", open).unwrap_err();
+        assert!(err.contains("presenting"), "{err}");
+        assert_eq!(slot.as_deref(), Some("main"));
+        // A presenting deck whose window has gone no longer holds the slot.
+        assert!(try_claim(&mut slot, "deck-b", |l| l != "main").is_ok());
+        assert_eq!(slot.as_deref(), Some("deck-b"));
+    }
 
     #[test]
     fn quit_asks_main_first_then_the_others_by_label() {

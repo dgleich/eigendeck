@@ -69,6 +69,7 @@ MANIFEST=(
   "multiwindow-open-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK; cp \$ROOT/examples/graph-explorer.eigendeck \$DECKDIR/b.eigendeck; cp \$ROOT/examples/welcome.eigendeck \$DECKDIR/c.eigendeck"   # #36 each deck in its own window (MW-1, MW-2, MW-3)
   "multiwindow-quit-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK; cp \$ROOT/examples/graph-explorer.eigendeck \$DECKDIR/b.eigendeck"   # #36 close and quit each deck window on its own (MW-17, MW-49)
   "multiwindow-menu-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK; cp \$ROOT/examples/graph-explorer.eigendeck \$DECKDIR/b.eigendeck"   # #36 menu items act on the front deck window only (MW-13)
+  "multiwindow-present-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK; cp \$ROOT/examples/graph-explorer.eigendeck \$DECKDIR/b.eigendeck"   # #36 one deck presents at a time (MW-12, MW-44)
   "typeset-math-probe.mjs|typeset-math.eigendeck||import_json \$ROOT/e2e/fixtures/typeset-math-deck.json"   # #208 Typeset math setting + \\$ escape: editor, inspector, present, export
   # #134 present-mode VISUAL check via the in-app seam capture (captureElement),
   # NOT WebDriver /screenshot which hangs in headless present. Asserts non-blank pixels.

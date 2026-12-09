@@ -67,6 +67,22 @@ import { buildEmbeddedFontFacesCSS } from './lib/fonts';
 import { getMissingAssets } from './lib/missingAssets';
 import { childLabel, listenHere, ownLabel } from './lib/windowLabels';
 
+/** Claim the app's one presenting slot for this deck (#36): false, with a message,
+ *  when another deck is presenting. Outside Tauri (tests) there is no slot. */
+async function claimPresenting(): Promise<boolean> {
+  let invoke: typeof import('@tauri-apps/api/core').invoke;
+  try { ({ invoke } = await import('@tauri-apps/api/core')); } catch { return true; }
+  try {
+    await invoke('begin_presenting');
+    return true;
+  } catch (e) {
+    if (!String(e).includes('presenting')) return true; // not a refusal (no Tauri)
+    const { showToast } = await import('./lib/toasts');
+    showToast({ message: String(e), kind: 'warning' });
+    return false;
+  }
+}
+
 /** Answer Rust's check-close for this deck window (#36): yes closes it (and, while
  *  quitting, moves on to the next deck window); no keeps it open and stops a quit. */
 async function answerClose(ok: boolean): Promise<void> {
@@ -467,6 +483,16 @@ function App() {
   // screen-share whose projector window died without emitting presenter:closed leaves
   // it stuck true, and the NEXT plain present renders the SpeakerMode to the audience.
   useEffect(() => { if (!isPresenting) setMultiMonitorPresenting(false); }, [isPresenting]);
+  // One talk at a time (#36): entering present mode by any route claims the app's
+  // presenting slot, and backs out with a message if another deck holds it; leaving
+  // present mode frees it.
+  useEffect(() => {
+    if (isPresenting) {
+      void claimPresenting().then((ok) => { if (!ok) usePresentationStore.getState().setPresenting(false); });
+    } else {
+      void invokeSafe('end_presenting');
+    }
+  }, [isPresenting]);
   // False until the boot-time launch-file check resolves. Gates the welcome
   // screen so a file-launch (double-click / open-with) goes straight to the
   // editor without flashing the intro screen first (see the init effect).
@@ -992,6 +1018,7 @@ function App() {
   // fall back to single window. The "Present will try projector mode" pref gates
   // whether we even look for a second display.
   const startPresenting = useCallback(async () => {
+    if (!(await claimPresenting())) return;
     const state = usePresentationStore.getState();
     if (getPreference('tryProjectorMode')) {
       try {
@@ -1023,6 +1050,7 @@ function App() {
   // without taking over the whole display) and shows the speaker view in the main
   // window. `skipWindow` (used by e2e) shows only the speaker view, no projector.
   const startScreenSharePresenting = useCallback(async (skipWindow = false) => {
+    if (!(await claimPresenting())) return;
     const state = usePresentationStore.getState();
     if (!skipWindow) {
       try {
