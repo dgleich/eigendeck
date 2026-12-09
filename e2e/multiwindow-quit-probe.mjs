@@ -103,5 +103,33 @@ if (!(await exec(sid2, 'return !!window.__eigendeck.store.getState().projectPath
 console.log('  ✓ a deck whose save fails stops the quit and keeps its window');
 await endSession(sid2);
 
+// --- Only the deck the quit asked moves it on (final review #4) ---------------------
+// While quit waits on dirty A's prompt, a deck window that is not part of the quit
+// opens and closes on its own. Its answer must not move the quit on to B and exit.
+const sid3 = await openApp(APP, A); if (!sid3) fail('third launch');
+await waitFor(() => exec(sid3, 'return !!(window.__eigendeck && window.__eigendeck.store.getState().projectPath)'), 'A never opened (3)');
+const hA3 = (await handles(sid3))[0];
+if (!(await dirty(sid3))) fail('could not make A dirty (3)');
+const b3 = await openSecond(sid3, B);
+await switchTo(sid3, hA3);
+await tauri(sid3, 'request_quit');
+await waitFor(() => promptShown(sid3), 'quit did not ask about deck A (3)');
+await switchTo(sid3, b3.h);
+const c3 = await openSecond(sid3, C);
+await tauri(sid3, 'plugin:window|close', { label: c3.l });
+await sleep(3000);
+let hs3 = [];
+try { const v = await handles(sid3); if (Array.isArray(v)) hs3 = v; } catch { /* the app exited */ }
+if (hs3.length === 0) fail("the app exited: another window's close moved the quit on while A's prompt was up");
+if (hs3.includes(c3.h)) fail('the extra deck window did not close');
+if (!hs3.includes(hA3) || !hs3.includes(b3.h)) fail("another window's close moved the quit on while A's prompt was up");
+await switchTo(sid3, hA3);
+if (!(await promptShown(sid3))) fail("A's unsaved prompt went away");
+await click(sid3, /^Cancel$/);
+await sleep(1000);
+if ((await handles(sid3)).length !== 2) fail('Cancel on A did not stop the quit with A and B open');
+console.log("  ✓ only the deck the quit asked moves the quit on");
+await endSession(sid3);
+
 console.log('MW_QUIT_PASS: deck windows close and quit on their own, asking about each unsaved deck');
 process.exit(0);

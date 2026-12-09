@@ -214,9 +214,28 @@ pub fn take_launch_file(window: tauri::WebviewWindow) -> Option<String> {
 // and a "no" (Cancel, or a save that failed) stops the quit with the rest open,
 // the way a Mac app reviews unsaved documents. The app exits after the last deck.
 
-/// The deck windows still to be asked while a quit is running (None otherwise).
-static QUIT_QUEUE: Lazy<Mutex<Option<std::collections::VecDeque<String>>>> =
-    Lazy::new(|| Mutex::new(None));
+/// A running quit: the deck window it is waiting on, and the ones still to ask.
+#[derive(Debug)]
+struct Quit {
+    asking: String,
+    rest: std::collections::VecDeque<String>,
+}
+
+/// The running quit (None otherwise).
+static QUIT: Lazy<Mutex<Option<Quit>>> = Lazy::new(|| Mutex::new(None));
+
+/// What to do with a deck window's answer to check-close.
+#[derive(Debug, PartialEq)]
+enum QuitStep {
+    /// Keep the window open.
+    Nothing,
+    /// Close the window; the quit, if any, is not waiting on it.
+    CloseOnly,
+    /// Close the window and ask this deck window next.
+    Ask(String),
+    /// Close the window and exit: every deck has answered.
+    Exit,
+}
 
 /// The order quit asks deck windows in: main first, then the others by label.
 fn quit_order(mut labels: Vec<String>) -> Vec<String> {
@@ -226,28 +245,45 @@ fn quit_order(mut labels: Vec<String>) -> Vec<String> {
 }
 
 /// Begin a quit over these deck windows; returns the first one to ask.
-fn begin_quit(labels: Vec<String>) -> Option<String> {
-    let mut q: std::collections::VecDeque<String> = quit_order(labels).into();
-    let first = q.pop_front();
-    *QUIT_QUEUE.lock().unwrap() = Some(q);
+fn begin_quit_in(quit: &mut Option<Quit>, labels: Vec<String>) -> Option<String> {
+    let mut rest: std::collections::VecDeque<String> = quit_order(labels).into();
+    let first = rest.pop_front();
+    *quit = first.clone().map(|asking| Quit { asking, rest });
     first
 }
 
-/// The next deck window to ask, or None when every deck has answered.
-fn advance_quit() -> Option<String> {
-    QUIT_QUEUE
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|q| q.pop_front())
+/// A deck window's answer to check-close. Only the window the quit asked moves
+/// the quit on: a no stops it, and a yes asks the next deck window that still
+/// exists, or exits. Any other window's answer concerns that window alone.
+fn answer_in(
+    quit: &mut Option<Quit>,
+    label: &str,
+    ok: bool,
+    exists: impl Fn(&str) -> bool,
+) -> QuitStep {
+    let asked = quit.as_ref().is_some_and(|q| q.asking == label);
+    if !asked {
+        return if ok { QuitStep::CloseOnly } else { QuitStep::Nothing };
+    }
+    if !ok {
+        *quit = None;
+        return QuitStep::Nothing;
+    }
+    let q = quit.as_mut().expect("asked implies a quit");
+    while let Some(next) = q.rest.pop_front() {
+        if exists(&next) {
+            q.asking = next.clone();
+            return QuitStep::Ask(next);
+        }
+    }
+    *quit = None;
+    QuitStep::Exit
 }
 
-fn cancel_quit() {
-    *QUIT_QUEUE.lock().unwrap() = None;
-}
-
+/// macOS: is a quit running? (The last window closing must not end the app then.)
+#[cfg(target_os = "macos")]
 pub fn is_quitting() -> bool {
-    QUIT_QUEUE.lock().unwrap().is_some()
+    QUIT.lock().unwrap().is_some()
 }
 
 /// Ask one deck window whether it may close (it shows the unsaved prompt if needed).
@@ -261,13 +297,13 @@ pub fn start_quit(app: &AppHandle) {
     // Remember what was open, so the next launch can reopen it (macOS, Task 3.5).
     #[cfg(target_os = "macos")]
     save_open_decks(app, &quit_order(labels.clone()));
-    match begin_quit(labels) {
+    let first = begin_quit_in(&mut QUIT.lock().unwrap(), labels);
+    match first {
         Some(first) => {
             focus(app, &first);
             ask_close(app, &first);
         }
         None => {
-            cancel_quit();
             crate::storage::close_all_dbs();
             app.exit(0);
         }
@@ -280,30 +316,35 @@ pub fn request_quit(app: AppHandle) {
     start_quit(&app);
 }
 
-/// A deck window's answer to check-close: `ok` closes it (and, while quitting,
-/// asks the next deck window or exits); not ok keeps it open and stops any quit.
+/// A deck window's answer to check-close: `ok` closes it, and when it is the
+/// window a quit asked, asks the next deck window or exits. Not ok keeps it open,
+/// and stops the quit when the quit asked it.
 #[tauri::command]
-pub fn deck_close_ready(app: AppHandle, window: tauri::WebviewWindow, ok: bool) {
-    if !ok {
-        cancel_quit();
-        return;
+pub fn deck_close_ready(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    ok: bool,
+) -> Result<(), String> {
+    crate::fscmds::require_deck_window(&window)?;
+    let label = window.label().to_string();
+    let step = answer_in(&mut QUIT.lock().unwrap(), &label, ok, |l| {
+        l != label && app.get_webview_window(l).is_some()
+    });
+    if step != QuitStep::Nothing {
+        let _ = window.destroy();
     }
-    let quitting = is_quitting();
-    let _ = window.destroy();
-    if !quitting {
-        return;
-    }
-    match advance_quit() {
-        Some(next) => {
+    match step {
+        QuitStep::Nothing | QuitStep::CloseOnly => {}
+        QuitStep::Ask(next) => {
             focus(&app, &next);
             ask_close(&app, &next);
         }
-        None => {
-            cancel_quit();
+        QuitStep::Exit => {
             crate::storage::close_all_dbs();
             app.exit(0);
         }
     }
+    Ok(())
 }
 
 /// macOS: record the decks open in these windows, with their window frames, for
@@ -411,6 +452,53 @@ pub fn forget_presenting(deck: &str) {
 mod tests {
     use super::*;
 
+    fn quit_over(labels: &[&str]) -> (Option<Quit>, Option<String>) {
+        let mut q = None;
+        let first = begin_quit_in(&mut q, labels.iter().map(|l| l.to_string()).collect());
+        (q, first)
+    }
+
+    #[test]
+    fn quit_asks_main_first_then_each_deck_and_then_exits() {
+        let all = |_: &str| true;
+        let (mut q, first) = quit_over(&["deck-b", "settings", "main", "deck-a"]);
+        assert_eq!(first.as_deref(), Some("main"));
+        assert_eq!(answer_in(&mut q, "main", true, all), QuitStep::Ask("deck-a".into()));
+        assert_eq!(answer_in(&mut q, "deck-a", true, all), QuitStep::Ask("deck-b".into()));
+        assert_eq!(answer_in(&mut q, "deck-b", true, all), QuitStep::Exit);
+        assert!(q.is_none());
+    }
+
+    #[test]
+    fn only_the_deck_quit_asked_moves_the_quit_on() {
+        let all = |_: &str| true;
+        let (mut q, _) = quit_over(&["main", "deck-a"]);
+        // main's prompt is up; another window closing on its own changes nothing.
+        assert_eq!(answer_in(&mut q, "deck-z", true, all), QuitStep::CloseOnly);
+        assert_eq!(answer_in(&mut q, "deck-z", false, all), QuitStep::Nothing);
+        assert_eq!(answer_in(&mut q, "deck-a", true, all), QuitStep::CloseOnly);
+        assert!(q.is_some(), "the quit still waits for main");
+        let gone_a = |l: &str| l != "deck-a";
+        assert_eq!(answer_in(&mut q, "main", true, gone_a), QuitStep::Exit, "deck-a already closed");
+    }
+
+    #[test]
+    fn a_no_from_the_asked_deck_stops_the_quit() {
+        let all = |_: &str| true;
+        let (mut q, _) = quit_over(&["main", "deck-a"]);
+        assert_eq!(answer_in(&mut q, "main", false, all), QuitStep::Nothing);
+        assert!(q.is_none());
+        // With no quit running, an answer just closes its own window.
+        assert_eq!(answer_in(&mut q, "deck-a", true, all), QuitStep::CloseOnly);
+    }
+
+    #[test]
+    fn quit_skips_deck_windows_that_are_already_gone() {
+        let (mut q, _) = quit_over(&["main", "deck-a", "deck-b"]);
+        let open = |l: &str| l != "deck-a";
+        assert_eq!(answer_in(&mut q, "main", true, open), QuitStep::Ask("deck-b".into()));
+    }
+
     #[test]
     fn one_deck_presents_at_a_time() {
         let mut slot = None;
@@ -438,22 +526,6 @@ mod tests {
             "deck-a".into(),
         ]);
         assert_eq!(order, ["main", "deck-a", "deck-b"]);
-    }
-
-    #[test]
-    fn a_quit_walks_the_decks_and_cancel_stops_it() {
-        assert_eq!(
-            begin_quit(vec!["deck-q2".into(), "main".into(), "deck-q1".into()]).as_deref(),
-            Some("main")
-        );
-        assert!(is_quitting());
-        assert_eq!(advance_quit().as_deref(), Some("deck-q1"));
-        cancel_quit();
-        assert!(!is_quitting());
-        assert_eq!(advance_quit(), None, "a cancelled quit asks nobody else");
-        assert_eq!(begin_quit(vec!["main".into()]).as_deref(), Some("main"));
-        assert_eq!(advance_quit(), None, "after the last deck the quit is done");
-        cancel_quit();
     }
 
     #[test]

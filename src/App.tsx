@@ -949,12 +949,21 @@ function App() {
               // dirty branches flush via the save path (flushToSqlite); discard
               // deliberately does not.
               closingRef.current = true;
-              await flushAllOverlays();
-              // Drain any queued writes too: an autosave still inside its debounce
-              // window can leave rows queued even when isDirty is false, and
-              // closing the deck's database only checkpoints the WAL — it doesn't run
-              // this flush. Without it those edits are lost on a "clean" quit.
-              await flushToSqlite();
+              try {
+                await flushAllOverlays();
+                // Drain any queued writes too: an autosave still inside its debounce
+                // window can leave rows queued even when isDirty is false, and
+                // closing the deck's database only checkpoints the WAL — it doesn't run
+                // this flush. Without it those edits are lost on a "clean" quit.
+                await flushToSqlite();
+              } catch (e) {
+                // A write that failed must not close the deck, and the window must
+                // stay closable: answer no, which also stops a quit.
+                console.error('[close] flush before closing failed:', e);
+                closingRef.current = false;
+                await answerClose(false);
+                return;
+              }
               await answerClose(true);
               return;
             }
