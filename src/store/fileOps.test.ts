@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { open, save, message } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { openProject, saveProject, createProject, openRecentProject, getRecentProjects } from './fileOps';
-import { usePresentationStore } from './presentation';
+import { closeSqliteProject, setSqliteDbPath, usePresentationStore } from './presentation';
 import { createDefaultPresentation } from '../types/presentation';
+import type { Slide } from '../types/presentation';
 
 const mockOpen = vi.mocked(open);
 const mockSave = vi.mocked(save);
@@ -62,6 +63,39 @@ describe('file operations (SQLite only)', () => {
       await saveProject();
       // Sessions are file-anchored from the start now; Save never prompts.
       expect(mockSave).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('saveProject — a write that fails (MW-49)', () => {
+    it('keeps the deck dirty, does not checkpoint, and says so', async () => {
+      usePresentationStore.setState({
+        presentation: {
+          ...createDefaultPresentation(),
+          slides: [{ id: 's-full', notes: '', elements: [{
+            id: 'e-full', type: 'image', assetId: 'a1',
+            position: { x: 0, y: 0, width: 100, height: 100 },
+          }] } as Slide],
+        },
+        projectPath: '/Volumes/full/deck',
+      });
+      setSqliteDbPath('/Volumes/full/deck.eigendeck');
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === 'db_write_slide') throw new Error('database or disk is full');
+        return undefined;
+      });
+      usePresentationStore.getState().updateElement('e-full', {
+        position: { x: 10, y: 0, width: 100, height: 100 },
+      });
+      expect(usePresentationStore.getState().isDirty).toBe(true);
+
+      await saveProject();
+
+      expect(usePresentationStore.getState().isDirty).toBe(true);
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'db_checkpoint')).toBe(false);
+      expect(vi.mocked(message)).toHaveBeenCalled();
+
+      vi.mocked(invoke).mockImplementation(async () => undefined);
+      await closeSqliteProject();
     });
   });
 

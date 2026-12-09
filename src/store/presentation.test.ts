@@ -157,6 +157,40 @@ describe('SQLite flush concurrency (#186)', () => {
   });
 });
 
+describe('SQLite flush failure (MW-49)', () => {
+  it('resolves false when a write fails, and true once it succeeds on retry', async () => {
+    const mockedInvoke = vi.mocked(invoke);
+    mockedInvoke.mockReset();
+    usePresentationStore.setState({
+      presentation: {
+        ...createDefaultPresentation(),
+        slides: [{ id: 's-fail', notes: '', elements: [{
+          id: 'e-fail', type: 'image', assetId: 'a1',
+          position: { x: 0, y: 0, width: 100, height: 100 },
+        }] } as Slide],
+      },
+      currentSlideIndex: 0,
+    });
+    setSqliteDbPath('/tmp/flush-fail.eigendeck');
+    mockedInvoke.mockImplementation(async (command) => {
+      if (command === 'db_write_slide') throw new Error('database or disk is full');
+      return undefined;
+    });
+    usePresentationStore.getState().updateElement('e-fail', {
+      position: { x: 5, y: 0, width: 100, height: 100 },
+    });
+    expect(await flushToSqlite()).toBe(false);
+
+    mockedInvoke.mockClear();
+    mockedInvoke.mockImplementation(async () => undefined);
+    expect(await flushToSqlite()).toBe(true);
+    const writes = mockedInvoke.mock.calls.filter(([command]) => command === 'db_write_slide');
+    expect(writes).toHaveLength(1);
+
+    await closeSqliteProject();
+  });
+});
+
 // Final review, Important #2: a Save-As copy keeps the original's ids AND its
 // deckToken, so the clip's deck identity must change when the working deck does.
 describe('paste identity follows the working deck', () => {

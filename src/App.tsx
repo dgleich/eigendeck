@@ -957,13 +957,18 @@ function App() {
                 // window can leave rows queued even when isDirty is false, and
                 // closing the deck's database only checkpoints the WAL — it doesn't run
                 // this flush. Without it those edits are lost on a "clean" quit.
-                await flushToSqlite();
+                if (!(await flushToSqlite())) throw new Error('some changes could not be written to the file');
               } catch (e) {
                 // A write that failed must not close the deck, and the window must
                 // stay closable: answer no, which also stops a quit.
                 console.error('[close] flush before closing failed:', e);
                 closingRef.current = false;
                 await answerClose(false);
+                try {
+                  const { message } = await import('@tauri-apps/plugin-dialog');
+                  await message(`Eigendeck could not write your latest changes to the file, so this presentation stays open. ${e}`,
+                    { title: 'Could not save', kind: 'error' });
+                } catch { /* not in Tauri */ }
                 return;
               }
               await answerClose(true);

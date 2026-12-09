@@ -1120,7 +1120,7 @@ export async function seedUndoHistory(): Promise<number> {
 
 let sqliteDbPath: string | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
-let flushInFlight: Promise<void> | null = null;
+let flushInFlight: Promise<boolean> | null = null;
 
 // Dirty tracking ("SQLite is the source of truth", docs/sync-and-link.md). A slide
 // is dirty when its element list changed (a different element object, or a
@@ -1244,19 +1244,22 @@ async function flushSqliteBatch(): Promise<boolean> {
 
 /** Force an immediate flush (called on explicit save, pointerup, text commit).
  * Flushes are serialized, and the owner drains edits that arrive while a batch
- * is in flight before resolving. */
-export async function flushToSqlite(): Promise<void> {
-  if (!sqliteDbPath) return;
+ * is in flight before resolving. Resolves false when a write failed (a full or
+ * read-only disk): the failed edits stay pending, and a caller that is about to
+ * call the deck saved or close it must not. */
+export async function flushToSqlite(): Promise<boolean> {
+  if (!sqliteDbPath) return true;
   if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
 
   if (!flushInFlight) {
     flushInFlight = (async () => {
       do {
-        if (!await flushSqliteBatch()) break;
+        if (!await flushSqliteBatch()) return false;
       } while (sqliteDbPath && hasPendingSqliteChanges());
+      return true;
     })().finally(() => { flushInFlight = null; });
   }
-  await flushInFlight;
+  return await flushInFlight;
 }
 
 /** Persist a sync/link mutation to disk NOW, bypassing the 1s autosave debounce.

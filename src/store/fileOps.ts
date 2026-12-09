@@ -301,7 +301,9 @@ export async function saveProject(): Promise<void> {
   if (!store.projectPath) return;
 
   try {
-    await flushToSqlite();
+    // A write that failed (a full or read-only disk) leaves the edits pending: the
+    // deck must stay dirty, or a quit would close it and lose them (MW-49).
+    if (!(await flushToSqlite())) throw new Error('some changes could not be written to the file');
     // Durability (#190): flushToSqlite writes to the WAL; checkpoint so an explicit
     // Save folds everything (edits AND watched-asset reloads, which don't self-
     // checkpoint) into the MAIN .eigendeck file — the bytes a cloud sync propagates.
