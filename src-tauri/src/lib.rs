@@ -402,7 +402,7 @@ fn set_window_document(
             ns_win.setDocumentEdited(dirty);
             // Mirror the edited state onto the native toolbar's Save icon.
             #[cfg(feature = "mac-toolbar")]
-            crate::mac_toolbar::set_save_dirty(dirty);
+            crate::mac_toolbar::set_save_dirty(win.label(), dirty);
         });
         // A deck opening or moving to a new file can make two open decks share a
         // file name, so every deck window's title is worked out again (MW-4).
@@ -440,24 +440,27 @@ fn retitle_deck_windows(app: &tauri::AppHandle) {
     }
 }
 
-/// The native NSToolbar is one toolbar on the main window (#36). Until each deck
-/// window has its own, only main may drive it: another deck window pushing its
-/// title into main's fields would rename main's deck when those fields are edited.
-fn owns_native_toolbar(label: &str) -> bool {
-    label == "main"
+/// Give a deck window its own native toolbar (#36) on the macOS mac-toolbar build,
+/// unless the HTML toolbar is forced. Called when a deck window is created.
+pub(crate) fn install_native_toolbar(app: &tauri::AppHandle, label: &str) {
+    #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
+    if !webview_toolbar_forced() {
+        let (handle, label) = (app.clone(), label.to_string());
+        let _ = app.run_on_main_thread(move || crate::mac_toolbar::install(&handle, &label));
+    }
+    #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
+    let _ = (app, label);
 }
 
 /// Push the current author/venue into the native toolbar's text fields (macOS +
 /// mac-toolbar feature). no-op otherwise. Called from the frontend on config change.
 #[tauri::command]
 fn set_toolbar_fields(window: tauri::WebviewWindow, title: String, author: String, venue: String) -> Result<(), String> {
-    if !owns_native_toolbar(window.label()) {
-        return Ok(());
-    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
+        let label = window.label().to_string();
         let _ = window.run_on_main_thread(move || {
-            crate::mac_toolbar::set_fields(&title, &author, &venue);
+            crate::mac_toolbar::set_fields(&label, &title, &author, &venue);
         });
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
@@ -483,24 +486,14 @@ fn native_toolbar_active() -> bool {
     cfg!(all(target_os = "macos", feature = "mac-toolbar")) && !webview_toolbar_forced()
 }
 
-/// Whether this deck window shows the native toolbar. The frontend hides its
-/// duplicated HTML toolbar row when true, so deck windows other than main keep
-/// the HTML toolbar (#36).
-#[tauri::command]
-fn native_toolbar_here(window: tauri::WebviewWindow) -> bool {
-    native_toolbar_active() && owns_native_toolbar(window.label())
-}
-
 /// Toggle the native toolbar's compact view (labels off + smaller icons).
 /// Driven by the `compactToolbar` preference. no-op off the mac-toolbar build.
 #[tauri::command]
 fn set_toolbar_compact(window: tauri::WebviewWindow, compact: bool) -> Result<(), String> {
-    if !owns_native_toolbar(window.label()) {
-        return Ok(());
-    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
-        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_compact(compact));
+        let label = window.label().to_string();
+        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_compact(&label, compact));
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
     {
@@ -517,12 +510,10 @@ fn set_toolbar_jupyter(
     status: String,
     tooltip: String,
 ) -> Result<(), String> {
-    if !owns_native_toolbar(window.label()) {
-        return Ok(());
-    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
-        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_jupyter(&status, &tooltip));
+        let label = window.label().to_string();
+        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_jupyter(&label, &status, &tooltip));
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
     {
@@ -535,12 +526,10 @@ fn set_toolbar_jupyter(
 /// presenting). no-op off the mac-toolbar build.
 #[tauri::command]
 fn set_toolbar_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
-    if !owns_native_toolbar(window.label()) {
-        return Ok(());
-    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
-        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_visible(visible));
+        let label = window.label().to_string();
+        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_visible(&label, visible));
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
     {
@@ -1176,7 +1165,6 @@ pub fn run() {
             set_window_document,
             set_toolbar_fields,
             native_toolbar_active,
-            native_toolbar_here,
             set_toolbar_compact,
             set_toolbar_visible,
             set_toolbar_jupyter,
@@ -1301,7 +1289,7 @@ pub fn run() {
             // when EIGENDECK_WEBVIEW_TOOLBAR=1 forces the HTML toolbar instead.
             #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
             if !webview_toolbar_forced() {
-                mac_toolbar::install(app.handle());
+                mac_toolbar::install(app.handle(), "main");
             }
 
             // Check for --export CLI mode
@@ -1413,6 +1401,9 @@ pub fn run() {
                     if let Ok(deck) = decks::deck_of_label(window.label()) {
                         let _ = storage::close_db(&deck);
                     }
+                    // Drop the window's native toolbar and its delegate (#36).
+                    #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
+                    crate::mac_toolbar::remove(window.label());
                     // A title that named its folder may no longer need to (MW-4).
                     #[cfg(target_os = "macos")]
                     retitle_deck_windows(window.app_handle());
@@ -1597,20 +1588,5 @@ mod launch_tests {
             None
         );
         let _ = std::fs::remove_file(&deck);
-    }
-}
-
-#[cfg(test)]
-mod toolbar_tests {
-    use super::owns_native_toolbar;
-
-    /// #36: the one native NSToolbar lives on main. Another deck window driving it
-    /// pushed its title into main's fields, and editing them renamed main's deck.
-    #[test]
-    fn only_main_drives_the_native_toolbar() {
-        assert!(owns_native_toolbar("main"));
-        assert!(!owns_native_toolbar("deck-3f2a"));
-        assert!(!owns_native_toolbar("security-main"));
-        assert!(!owns_native_toolbar("settings"));
     }
 }

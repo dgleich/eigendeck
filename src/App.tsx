@@ -1122,7 +1122,7 @@ function App() {
   // it duplicates the native one. False everywhere else (HTML toolbar stays).
   const [nativeToolbar, setNativeToolbar] = useState(false);
   useEffect(() => {
-    void invokeSafe<boolean>('native_toolbar_here').then((v) => setNativeToolbar(!!v));
+    void invokeSafe<boolean>('native_toolbar_active').then((v) => setNativeToolbar(!!v));
   }, []);
 
   // Native macOS toolbar Jupyter server-status icon — mirror the HTML pill's

@@ -179,7 +179,10 @@ fn create_deck_window(
     if let Some([x, y, w, h]) = frame {
         builder = builder.inner_size(w, h).position(x, y);
     }
-    builder.build().map(|_| ()).map_err(|e| e.to_string())
+    builder.build().map_err(|e| e.to_string())?;
+    // Every deck window has its own native toolbar on macOS (#36, MW-18).
+    crate::install_native_toolbar(app, label);
+    Ok(())
 }
 
 /// The deck window in front: the one most recently focused if it still exists,

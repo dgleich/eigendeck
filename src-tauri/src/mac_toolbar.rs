@@ -14,6 +14,7 @@
 //! SPIKE — behind the `mac-toolbar` cargo feature (off by default).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -330,6 +331,8 @@ fn style_jupyter(item: &NSToolbarItem, status: &str, tooltip: &str, compact: boo
 
 struct Ivars {
     app: AppHandle,
+    /// The deck window this toolbar belongs to: its actions and edits go there only.
+    label: String,
     title_field: RefCell<Option<Retained<NSTextField>>>,
     author_field: RefCell<Option<Retained<NSTextField>>>,
     venue_field: RefCell<Option<Retained<NSTextField>>>,
@@ -516,8 +519,9 @@ define_class!(
         #[unsafe(method(onItem:))]
         fn on_item(&self, sender: &NSToolbarItem) {
             let id = sender.itemIdentifier().to_string();
-            // The toolbar belongs to the main window: its actions go there only (#36).
-            let _ = self.ivars().app.emit_to("main", "toolbar:action", ActionPayload { id });
+            // Each deck window has its own toolbar: its actions go to that window only (#36).
+            let label = self.ivars().label.as_str();
+            let _ = self.ivars().app.emit_to(label, "toolbar:action", ActionPayload { id });
         }
 
         #[unsafe(method(onTitleEdit:))]
@@ -538,9 +542,10 @@ define_class!(
 );
 
 impl ToolbarDelegate {
-    fn new(mtm: MainThreadMarker, app: AppHandle) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, app: AppHandle, label: String) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             app,
+            label,
             title_field: RefCell::new(None),
             author_field: RefCell::new(None),
             venue_field: RefCell::new(None),
@@ -559,17 +564,37 @@ impl ToolbarDelegate {
     fn emit_field(&self, id: &str, sender: &NSTextField) {
         let value = sender.stringValue().to_string();
         let _ = self.ivars().app.emit_to(
-            "main",
+            self.ivars().label.as_str(),
             "toolbar:field",
             FieldPayload { id: id.to_string(), value },
         );
     }
 }
 
-// Delegate is MainThreadOnly (!Send/!Sync). Keep it in a main-thread thread-local:
-// keeps it alive (NSToolbar's delegate ref is weak) AND lets set_fields reach it.
+// Each deck window's toolbar delegate, by window label (#36). Delegates are
+// MainThreadOnly (!Send/!Sync), so they live in a main-thread thread-local, which
+// keeps them alive (NSToolbar's delegate ref is weak) and lets the setters reach them.
 thread_local! {
-    static DELEGATE: RefCell<Option<Retained<ToolbarDelegate>>> = const { RefCell::new(None) };
+    static DELEGATES: RefCell<HashMap<String, Retained<ToolbarDelegate>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// This window's toolbar delegate, if it has a toolbar.
+fn delegate(label: &str) -> Option<Retained<ToolbarDelegate>> {
+    DELEGATES.with(|d| d.borrow().get(label).cloned())
+}
+
+/// This window's toolbar, if it has one.
+fn toolbar(label: &str) -> Option<Retained<NSToolbar>> {
+    TOOLBARS.with(|t| t.borrow().get(label).cloned())
+}
+
+/// The identifier of a deck window's toolbar. AppKit keeps toolbars that share an
+/// identifier in step (visibility, display mode, inserted items), so each window's
+/// toolbar has its own: hiding one deck's toolbar, or showing its Jupyter item,
+/// must not change another deck's window.
+fn toolbar_identifier(label: &str) -> String {
+    format!("EigendeckToolbar-{label}")
 }
 
 fn set_string(field: &RefCell<Option<Retained<NSTextField>>>, value: &str) {
@@ -583,15 +608,13 @@ fn set_string(field: &RefCell<Option<Retained<NSTextField>>>, value: &str) {
     }
 }
 
-/// Push the current title/author/venue into the toolbar fields (main thread).
-pub fn set_fields(title: &str, author: &str, venue: &str) {
-    DELEGATE.with(|d| {
-        if let Some(del) = d.borrow().as_ref() {
-            set_string(&del.ivars().title_field, title);
-            set_string(&del.ivars().author_field, author);
-            set_string(&del.ivars().venue_field, venue);
-        }
-    });
+/// Push a deck's title/author/venue into its window's toolbar fields (main thread).
+pub fn set_fields(label: &str, title: &str, author: &str, venue: &str) {
+    if let Some(del) = delegate(label) {
+        set_string(&del.ivars().title_field, title);
+        set_string(&del.ivars().author_field, author);
+        set_string(&del.ivars().venue_field, venue);
+    }
 }
 
 /// Re-apply styling to every built button from the delegate's current
@@ -634,53 +657,47 @@ fn restyle_jupyter(del: &ToolbarDelegate) {
 /// restyle the existing items (label/image) and switch the window toolbar style;
 /// setLabel/setImage relayout the items, and validateVisibleItems nudges a
 /// re-measure. Main thread.
-pub fn set_compact(compact: bool) {
-    DELEGATE.with(|d| {
-        let Some(del) = d.borrow().as_ref().cloned() else { return };
-        del.ivars().compact.set(compact);
+pub fn set_compact(label: &str, compact: bool) {
+    let Some(del) = delegate(label) else { return };
+    del.ivars().compact.set(compact);
 
-        // Switch the window toolbar style (Expanded = tall w/ centered title row;
-        // UnifiedCompact = short single row).
-        if let Some(win) = del.ivars().app.get_webview_window("main") {
-            if let Ok(ptr) = win.ns_window() {
-                // Safety: Tauri owns a valid NSWindow for "main" for its lifetime.
-                let ns_win: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
-                let style = if compact {
-                    NSWindowToolbarStyle::UnifiedCompact
-                } else {
-                    NSWindowToolbarStyle::Expanded
-                };
-                ns_win.setToolbarStyle(style);
-            }
+    // Switch the window toolbar style (Expanded = tall w/ centered title row;
+    // UnifiedCompact = short single row).
+    if let Some(win) = del.ivars().app.get_webview_window(label) {
+        if let Ok(ptr) = win.ns_window() {
+            // Safety: Tauri owns a valid NSWindow for this label for its lifetime.
+            let ns_win: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+            let style = if compact {
+                NSWindowToolbarStyle::UnifiedCompact
+            } else {
+                NSWindowToolbarStyle::Expanded
+            };
+            ns_win.setToolbarStyle(style);
         }
+    }
 
-        // Restyle the existing items in place (label text + image size).
-        restyle_buttons(&del);
+    // Restyle the existing items in place (label text + image size).
+    restyle_buttons(&del);
 
-        // THE label-row toggle: displayMode. UnifiedCompact forces the toolbar to
-        // IconOnly and switching back to Expanded does NOT restore it — so set it
-        // explicitly. IconAndLabel turns the label row back on (#125).
-        TOOLBAR.with(|t| {
-            if let Some(tb) = t.borrow().as_ref() {
-                tb.setDisplayMode(if compact {
-                    NSToolbarDisplayMode::IconOnly
-                } else {
-                    NSToolbarDisplayMode::IconAndLabel
-                });
-                tb.validateVisibleItems();
-            }
+    // THE label-row toggle: displayMode. UnifiedCompact forces the toolbar to
+    // IconOnly and switching back to Expanded does NOT restore it — so set it
+    // explicitly. IconAndLabel turns the label row back on (#125).
+    if let Some(tb) = toolbar(label) {
+        tb.setDisplayMode(if compact {
+            NSToolbarDisplayMode::IconOnly
+        } else {
+            NSToolbarDisplayMode::IconAndLabel
         });
-    });
+        tb.validateVisibleItems();
+    }
 }
 
 /// Accent-tint the Save icon when the deck has unsaved changes. Main thread.
-pub fn set_save_dirty(dirty: bool) {
-    DELEGATE.with(|d| {
-        if let Some(del) = d.borrow().as_ref() {
-            del.ivars().save_dirty.set(dirty);
-            restyle_buttons(del);
-        }
-    });
+pub fn set_save_dirty(label: &str, dirty: bool) {
+    if let Some(del) = delegate(label) {
+        del.ivars().save_dirty.set(dirty);
+        restyle_buttons(&del);
+    }
 }
 
 /// Index of the item with the given identifier in the toolbar, if present.
@@ -692,61 +709,68 @@ fn item_index(tb: &NSToolbar, id: &str) -> Option<usize> {
 /// Update the Jupyter server-status icon. status "gray" = the deck has no live
 /// notebooks → the item is REMOVED entirely (mirrors the HTML pill hiding). Any
 /// other status inserts it (before Export) if absent and tints it. Main thread.
-pub fn set_jupyter(status: &str, tooltip: &str) {
-    DELEGATE.with(|d| {
-        let Some(del) = d.borrow().as_ref().cloned() else { return };
-        *del.ivars().jupyter_status.borrow_mut() = status.to_string();
-        *del.ivars().jupyter_tooltip.borrow_mut() = tooltip.to_string();
-        let visible = status != "gray";
-        TOOLBAR.with(|t| {
-            let Some(tb) = t.borrow().as_ref().cloned() else { return };
-            match (visible, item_index(&tb, JUPYTER_ID)) {
-                // Show: insert before Export (item_for styles it from the status
-                // we just stored). Fall back to the end if Export isn't found.
-                (true, None) => {
-                    let idx = item_index(&tb, "export").unwrap_or_else(|| tb.items().count());
-                    tb.insertItemWithItemIdentifier_atIndex(&NSString::from_str(JUPYTER_ID), idx as isize);
-                }
-                // Already shown: just re-tint.
-                (true, Some(_)) => restyle_jupyter(&del),
-                // Hide: remove it and drop the stale ref.
-                (false, Some(i)) => {
-                    tb.removeItemAtIndex(i as isize);
-                    *del.ivars().jupyter_item.borrow_mut() = None;
-                }
-                (false, None) => {}
-            }
-        });
-    });
-}
-
-// The toolbar itself, kept so we can show/hide it (welcome screen + present mode).
-thread_local! {
-    static TOOLBAR: RefCell<Option<Retained<NSToolbar>>> = const { RefCell::new(None) };
-}
-
-/// Show or hide the whole toolbar (hidden on the welcome screen and while
-/// presenting). Main thread.
-pub fn set_visible(visible: bool) {
-    TOOLBAR.with(|t| {
-        if let Some(tb) = t.borrow().as_ref() {
-            tb.setVisible(visible);
+pub fn set_jupyter(label: &str, status: &str, tooltip: &str) {
+    let Some(del) = delegate(label) else { return };
+    *del.ivars().jupyter_status.borrow_mut() = status.to_string();
+    *del.ivars().jupyter_tooltip.borrow_mut() = tooltip.to_string();
+    let visible = status != "gray";
+    let Some(tb) = toolbar(label) else { return };
+    match (visible, item_index(&tb, JUPYTER_ID)) {
+        // Show: insert before Export (item_for styles it from the status
+        // we just stored). Fall back to the end if Export isn't found.
+        (true, None) => {
+            let idx = item_index(&tb, "export").unwrap_or_else(|| tb.items().count());
+            tb.insertItemWithItemIdentifier_atIndex(&NSString::from_str(JUPYTER_ID), idx as isize);
         }
-    });
+        // Already shown: just re-tint.
+        (true, Some(_)) => restyle_jupyter(&del),
+        // Hide: remove it and drop the stale ref.
+        (false, Some(i)) => {
+            tb.removeItemAtIndex(i as isize);
+            *del.ivars().jupyter_item.borrow_mut() = None;
+        }
+        (false, None) => {}
+    }
 }
 
-/// Install the native toolbar on the main window. Call from the Tauri setup hook.
-pub fn install(app: &AppHandle) {
+// Each deck window's toolbar, by window label, kept so it can be shown or hidden
+// (welcome screen + present mode) and have items inserted.
+thread_local! {
+    static TOOLBARS: RefCell<HashMap<String, Retained<NSToolbar>>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Show or hide a deck window's whole toolbar (hidden on the welcome screen and
+/// while presenting). Main thread.
+pub fn set_visible(label: &str, visible: bool) {
+    if let Some(tb) = toolbar(label) {
+        tb.setVisible(visible);
+    }
+}
+
+/// Forget a deck window's toolbar once the window is gone. Main thread.
+pub fn remove(label: &str) {
+    TOOLBARS.with(|t| t.borrow_mut().remove(label));
+    DELEGATES.with(|d| d.borrow_mut().remove(label));
+}
+
+/// Install the native toolbar on a deck window (#36: every deck window has its
+/// own). Main thread: call from the setup hook for main and when a deck window is
+/// created.
+pub fn install(app: &AppHandle, label: &str) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(window) = app.get_webview_window("main") else { return };
+    if delegate(label).is_some() {
+        return;
+    }
+    let Some(window) = app.get_webview_window(label) else { return };
     let Ok(ns_win_ptr) = window.ns_window() else { return };
-    // Safety: Tauri owns a valid NSWindow for "main" for its lifetime.
+    // Safety: Tauri owns a valid NSWindow for this label for its lifetime.
     let ns_win: &NSWindow = unsafe { &*(ns_win_ptr as *const NSWindow) };
 
-    let delegate = ToolbarDelegate::new(mtm, app.clone());
+    let delegate = ToolbarDelegate::new(mtm, app.clone(), label.to_string());
     let toolbar = NSToolbar::initWithIdentifier(
         NSToolbar::alloc(mtm),
-        &NSString::from_str("EigendeckMainToolbar"),
+        &NSString::from_str(&toolbar_identifier(label)),
     );
     let proto: &ProtocolObject<dyn NSToolbarDelegate> = ProtocolObject::from_ref(&*delegate);
     toolbar.setDelegate(Some(proto));
@@ -770,6 +794,19 @@ pub fn install(app: &AppHandle) {
     // before React mounted and hid it.
     toolbar.setVisible(false);
 
-    TOOLBAR.with(|t| *t.borrow_mut() = Some(toolbar));
-    DELEGATE.with(|d| *d.borrow_mut() = Some(delegate));
+    TOOLBARS.with(|t| t.borrow_mut().insert(label.to_string(), toolbar));
+    DELEGATES.with(|d| d.borrow_mut().insert(label.to_string(), delegate));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::toolbar_identifier;
+
+    /// #36: toolbars that share an identifier are kept in step by AppKit, so each
+    /// deck window's toolbar needs its own, or hiding one would hide them all.
+    #[test]
+    fn each_deck_window_has_its_own_toolbar_identifier() {
+        assert_ne!(toolbar_identifier("main"), toolbar_identifier("deck-3f2a"));
+        assert_eq!(toolbar_identifier("main"), toolbar_identifier("main"));
+    }
 }
