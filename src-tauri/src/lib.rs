@@ -778,9 +778,29 @@ fn update_recent_menu(app: tauri::AppHandle, projects: Vec<serde_json::Value>) -
     let recent_menu = recent_sub.build().map_err(|e| e.to_string())?;
 
     let menu = build_app_menu(&app, Some(recent_menu))?;
-    app.set_menu(menu).map_err(|e| e.to_string())?;
+    app.set_menu(menu.clone()).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    mark_windows_menu(&menu);
 
     Ok(())
+}
+
+/// The id of the Window menu (macOS), so it can be found once the bar is installed.
+#[cfg(target_os = "macos")]
+const WINDOW_MENU_ID: &str = "window-menu";
+
+/// macOS: make the installed bar's Window menu AppKit's Windows menu, so macOS
+/// lists every open window (each deck window by its title) and raises the one
+/// chosen (MW-14). Call after every `set_menu`: muda finds the submenu through the
+/// installed main menu, and each rebuild of the bar makes a new Window menu.
+#[cfg(target_os = "macos")]
+fn mark_windows_menu(menu: &tauri::menu::Menu<tauri::Wry>) {
+    let window_menu = menu.get(WINDOW_MENU_ID).and_then(|item| item.as_submenu().cloned());
+    if let Some(window_menu) = window_menu {
+        if let Err(e) = window_menu.set_as_windows_menu_for_nsapp() {
+            eprintln!("[menu] could not set the Windows menu: {e}");
+        }
+    }
 }
 
 /// Build the complete application menu bar. Called from both setup() and update_recent_menu().
@@ -1066,7 +1086,7 @@ fn build_app_menu(app: &tauri::AppHandle, recent_menu: Option<tauri::menu::Subme
     // Window menu (macOS ONLY) — min/max/close come from the native title bar on
     // Win/Linux. Deck Security moved to File there (see above).
     #[cfg(target_os = "macos")]
-    let window_menu = SubmenuBuilder::new(app, "Window")
+    let window_menu = SubmenuBuilder::with_id(app, WINDOW_MENU_ID, "Window")
         .item(&deck_security_item)
         .separator()
         .minimize().maximize().separator().close_window()
@@ -1345,7 +1365,9 @@ pub fn run() {
             // Build menu bar (shared function — also used by update_recent_menu)
             let menu = build_app_menu(app.handle(), None)
                 .map_err(|e| e.to_string())?;
-            app.set_menu(menu)?;
+            app.set_menu(menu.clone())?;
+            #[cfg(target_os = "macos")]
+            mark_windows_menu(&menu);
 
             app.on_menu_event(move |app_handle, event| handle_menu(app_handle, event.id().0.as_str()));
 
