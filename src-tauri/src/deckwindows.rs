@@ -59,6 +59,31 @@ pub fn note_focused(label: &str) {
     }
 }
 
+/// A deck window's title (MW-4): the file name without .eigendeck, plus the folder
+/// name when another open deck has the same file name, so two versions of a talk
+/// can be told apart.
+#[cfg(any(target_os = "macos", test))]
+pub fn display_name(path: &Path, others: &[std::path::PathBuf]) -> String {
+    let stem = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.strip_suffix(".eigendeck").unwrap_or(n).to_string())
+            .unwrap_or_default()
+    };
+    let name = stem(path);
+    let clash = others
+        .iter()
+        .any(|o| o.as_path() != path && stem(o) == name);
+    match path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+    {
+        Some(folder) if clash => format!("{name} — {folder}"),
+        _ => name,
+    }
+}
+
 /// The deck window already created for this file but not yet opened, if any.
 fn pending_window_for(path: &Path) -> Option<String> {
     let id = decks::file_id(path).ok()?;
@@ -650,6 +675,26 @@ mod tests {
         // A presenting deck whose window has gone no longer holds the slot.
         assert!(try_claim(&mut slot, "deck-b", |l| l != "main").is_ok());
         assert_eq!(slot.as_deref(), Some("deck-b"));
+    }
+
+    #[test]
+    fn a_title_names_the_folder_only_when_another_open_deck_shares_the_file_name() {
+        let others = [
+            std::path::PathBuf::from("/talks/2025/kdd.eigendeck"),
+            std::path::PathBuf::from("/talks/other.eigendeck"),
+        ];
+        assert_eq!(
+            display_name(Path::new("/talks/2026/kdd.eigendeck"), &others),
+            "kdd — 2026"
+        );
+        assert_eq!(
+            display_name(Path::new("/talks/2026/siam.eigendeck"), &others),
+            "siam"
+        );
+        assert_eq!(
+            display_name(Path::new("/talks/2026/kdd.eigendeck"), &[]),
+            "kdd"
+        );
     }
 
     #[test]

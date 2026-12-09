@@ -228,6 +228,15 @@ pub fn open_deck_path(deck: &DeckKey) -> Option<std::path::PathBuf> {
     OPEN.lock().unwrap().get(deck).map(|d| d.path.clone())
 }
 
+/// Every open deck and its file.
+pub fn open_deck_paths() -> Vec<(DeckKey, std::path::PathBuf)> {
+    OPEN.lock()
+        .unwrap()
+        .iter()
+        .map(|(k, d)| (k.clone(), d.path.clone()))
+        .collect()
+}
+
 /// Forget that `deck` has a file open and release its lock.
 pub fn unregister_open(deck: &DeckKey) {
     OPEN.lock().unwrap().remove(deck);

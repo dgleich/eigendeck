@@ -404,6 +404,9 @@ fn set_window_document(
             #[cfg(feature = "mac-toolbar")]
             crate::mac_toolbar::set_save_dirty(dirty);
         });
+        // A deck opening or moving to a new file can make two open decks share a
+        // file name, so every deck window's title is worked out again (MW-4).
+        retitle_deck_windows(&app);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -412,6 +415,29 @@ fn set_window_document(
     }
 
     Ok(())
+}
+
+/// macOS: title every deck window that has a file by its file name, adding the
+/// folder name when another open deck has the same file name (MW-4), so two
+/// versions of a talk can be told apart. Run when a deck opens, moves to a new
+/// file, or closes.
+#[cfg(target_os = "macos")]
+fn retitle_deck_windows(app: &tauri::AppHandle) {
+    let open = decks::open_deck_paths();
+    let paths: Vec<std::path::PathBuf> = open.iter().map(|(_, p)| p.clone()).collect();
+    for (deck, path) in &open {
+        let Some(window) = app.get_webview_window(&deck.0) else { continue };
+        let title = deckwindows::display_name(path, &paths);
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            use objc2_app_kit::NSWindow;
+            use objc2_foundation::NSString;
+            let Ok(ns_win_ptr) = win.ns_window() else { return };
+            // Safety: Tauri owns a valid NSWindow for this label's lifetime.
+            let ns_win: &NSWindow = unsafe { &*(ns_win_ptr as *const NSWindow) };
+            ns_win.setTitle(&NSString::from_str(&title));
+        });
+    }
 }
 
 /// The native NSToolbar is one toolbar on the main window (#36). Until each deck
@@ -1365,6 +1391,9 @@ pub fn run() {
                     if let Ok(deck) = decks::deck_of_label(window.label()) {
                         let _ = storage::close_db(&deck);
                     }
+                    // A title that named its folder may no longer need to (MW-4).
+                    #[cfg(target_os = "macos")]
+                    retitle_deck_windows(window.app_handle());
                 }
                 _ => {}
             }
