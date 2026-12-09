@@ -516,7 +516,8 @@ define_class!(
         #[unsafe(method(onItem:))]
         fn on_item(&self, sender: &NSToolbarItem) {
             let id = sender.itemIdentifier().to_string();
-            let _ = self.ivars().app.emit("toolbar:action", ActionPayload { id });
+            // The toolbar belongs to the main window: its actions go there only (#36).
+            let _ = self.ivars().app.emit_to("main", "toolbar:action", ActionPayload { id });
         }
 
         #[unsafe(method(onTitleEdit:))]
@@ -557,7 +558,8 @@ impl ToolbarDelegate {
 
     fn emit_field(&self, id: &str, sender: &NSTextField) {
         let value = sender.stringValue().to_string();
-        let _ = self.ivars().app.emit(
+        let _ = self.ivars().app.emit_to(
+            "main",
             "toolbar:field",
             FieldPayload { id: id.to_string(), value },
         );

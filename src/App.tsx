@@ -1,5 +1,4 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { Toolbar } from './components/Toolbar';
 import { SlideSidebar } from './components/SlideSidebar';
 import { SlideEditor } from './components/SlideEditor';
@@ -66,7 +65,7 @@ import { selectAllTarget } from './lib/selectAll';
 import type { PasteRep } from './lib/pasteAs';
 import { buildEmbeddedFontFacesCSS } from './lib/fonts';
 import { getMissingAssets } from './lib/missingAssets';
-import { childLabel, listenHere } from './lib/windowLabels';
+import { childLabel, listenHere, ownLabel } from './lib/windowLabels';
 
 /** Answer Rust's check-close for this deck window (#36): yes closes it (and, while
  *  quitting, moves on to the next deck window); no keeps it open and stops a quit. */
@@ -799,7 +798,7 @@ function App() {
   // drag fails with "document could not be found".
   useEffect(() => {
     const realPath = projectPath ? `${projectPath}.eigendeck` : null;
-    void invokeSafe('set_window_document', { label: 'main', path: realPath, dirty: isDirty });
+    void invokeSafe('set_window_document', { label: ownLabel(), path: realPath, dirty: isDirty });
   }, [projectPath, isDirty]);
 
   // Initialize: open in-memory DB, sync recent menu, restore window position
@@ -1049,8 +1048,9 @@ function App() {
     // "Add Slide" click then fired addSlide TWICE (two slides). Now a cleanup that
     // beats the resolve marks it cancelled, and the late resolve unlistens itself.
     let cancelled = false;
-    void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<{ id: string }>('toolbar:action', ({ payload }) => {
+    // Heard on this window only (#36): toolbar actions belong to this deck.
+    void Promise.resolve().then(() =>
+      listenHere<{ id: string }>('toolbar:action', ({ payload }) => {
         const store = usePresentationStore.getState();
         // Jupyter status icon → open Settings (Jupyter servers). Not a standard
         // insert/present action, so handle it before dispatchToolbarAction.
@@ -1112,8 +1112,8 @@ function App() {
   // Receive edits made IN the toolbar fields:
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<{ id: string; value: string }>('toolbar:field', ({ payload }) => {
+    void Promise.resolve().then(() =>
+      listenHere<{ id: string; value: string }>('toolbar:field', ({ payload }) => {
         const s = usePresentationStore.getState();
         // Apply only on a real change: with sendsActionOnEndEditing the native field
         // now fires on focus-loss too, so tabbing/clicking through an unchanged field
@@ -1443,8 +1443,8 @@ function App() {
     let unlisten: (() => void) | null = null;
     (async () => {
       try {
-        const { listen: tauriListen } = await import('@tauri-apps/api/event');
-        unlisten = await tauriListen('presenter:closed', () => {
+        // Only this deck window's own presenter sends this (#36).
+        unlisten = await listenHere('presenter:closed', () => {
           setMultiMonitorPresenting(false);
           usePresentationStore.getState().setPresenting(false);
         });
@@ -1587,7 +1587,8 @@ function App() {
 
   // Native menu events
   useEffect(() => {
-    const unlisten = listen<string>('menu-event', (event) => {
+    // Rust sends menu items to the deck window in front only (#36).
+    const unlisten = listenHere<string>('menu-event', (event) => {
       // Native "Insert" menu items (always available, ignore toolbar
       // visibility) — route through the shared insert dispatcher.
       if (event.payload.startsWith('insert-')) {
@@ -1712,7 +1713,7 @@ function App() {
         })(); break;
       }
     });
-    const unlistenRecent = listen<string>('menu-event-recent', (event) => {
+    const unlistenRecent = listenHere<string>('menu-event-recent', (event) => {
       openRecentProject(event.payload);
     });
     // Warm open: app already running and the OS handed us a file — single

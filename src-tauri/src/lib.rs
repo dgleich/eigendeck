@@ -67,6 +67,58 @@ fn first_eigendeck_path(args: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// The path behind an "Open Recent" menu item id (`recent-<index>`).
+fn recent_path(id: &str) -> Option<String> {
+    let idx: usize = id.strip_prefix("recent-")?.parse().ok()?;
+    RECENT_PATHS.lock().unwrap().get(idx).cloned()
+}
+
+/// Run a menu item (#36). Every item acts on the deck window in front (the last one
+/// focused), never on every deck window; Quit asks each deck window in turn. With
+/// no deck window open (macOS after closing the last one), a recent deck opens in a
+/// new window and anything else opens an empty one.
+fn handle_menu(app: &tauri::AppHandle, id: &str) {
+    if id == "quit" {
+        deckwindows::start_quit(app);
+        return;
+    }
+    let Some(label) = deckwindows::front_deck(app) else {
+        if let Some(path) = recent_path(id) {
+            if let Err(e) = deckwindows::route_open(app, None, &path, false) {
+                eprintln!("[menu] could not open {path}: {e}");
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        deckwindows::open_empty_window(app);
+        return;
+    };
+    // Developer Tools toggles on the front deck window. No debug_assertions gate:
+    // the `devtools` Cargo feature is enabled for all profiles (Cargo.toml), so
+    // open/close/is_devtools_open exist in release too.
+    if id == "devtools" {
+        if let Some(window) = app.get_webview_window(&label) {
+            if window.is_devtools_open() {
+                window.close_devtools();
+            } else {
+                window.open_devtools();
+            }
+        }
+        return;
+    }
+    if let Some(path) = recent_path(id) {
+        let _ = app.emit_to(label.as_str(), "menu-event-recent", path);
+        return;
+    }
+    let _ = app.emit_to(label.as_str(), "menu-event", id);
+}
+
+/// Run a menu item as if it were clicked (same handler), for the front deck window.
+#[tauri::command]
+fn menu_action(app: tauri::AppHandle, id: String) {
+    handle_menu(&app, &id);
+}
+
 #[tauri::command]
 fn force_quit() {
     storage::close_all_dbs();
@@ -1061,6 +1113,7 @@ pub fn run() {
             deckwindows::request_quit,
             deckwindows::deck_close_ready,
             deckwindows::take_restore_notes,
+            menu_action,
             youtube_shim_base,
             storage::db_open,
             storage::db_open_memory,
@@ -1231,40 +1284,7 @@ pub fn run() {
                 .map_err(|e| e.to_string())?;
             app.set_menu(menu)?;
 
-            app.on_menu_event(move |app_handle, event| {
-                let id = event.id().0.as_str();
-                // Quit asks each deck window in turn about unsaved changes (#36).
-                if id == "quit" {
-                    deckwindows::start_quit(app_handle);
-                    return;
-                }
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    // Handle devtools toggle on Rust side. No debug_assertions
-                    // gate: the `devtools` Cargo feature is enabled for all
-                    // profiles (Cargo.toml), so open/close/is_devtools_open are
-                    // available in release too. Gating this to debug left the
-                    // "Developer Tools" View-menu item dead in packaged builds.
-                    if id == "devtools" {
-                        if window.is_devtools_open() {
-                            window.close_devtools();
-                        } else {
-                            window.open_devtools();
-                        }
-                        return;
-                    }
-                    // Handle recent project menu items
-                    if let Some(idx_str) = id.strip_prefix("recent-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            let paths = RECENT_PATHS.lock().unwrap();
-                            if let Some(path) = paths.get(idx) {
-                                let _ = window.emit("menu-event-recent", path.as_str());
-                                return;
-                            }
-                        }
-                    }
-                    let _ = window.emit("menu-event", id);
-                }
-            });
+            app.on_menu_event(move |app_handle, event| handle_menu(app_handle, event.id().0.as_str()));
 
             Ok(())
         })

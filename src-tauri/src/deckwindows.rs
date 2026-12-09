@@ -156,18 +156,23 @@ fn create_deck_window(
     builder.build().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// The deck window in front: the one most recently focused if it still exists,
+/// otherwise main or the first remaining deck window, or None with no deck window.
+pub fn front_deck(app: &AppHandle) -> Option<String> {
+    let last = LAST_FOCUSED.lock().unwrap().clone();
+    if app.get_webview_window(&last).is_some() {
+        return Some(last);
+    }
+    quit_order(app.webview_windows().into_keys().collect())
+        .into_iter()
+        .next()
+}
+
 /// A deck file handed to the running app from outside (Finder, the command line,
 /// a second launch): the deck window most recently in front decides where it
 /// opens (it may take it itself); with no deck window at all, open a new one.
 pub fn deliver_external_open(app: &AppHandle, path: String) {
-    let last = LAST_FOCUSED.lock().unwrap().clone();
-    let target = if app.get_webview_window(&last).is_some() {
-        Some(last)
-    } else {
-        app.webview_windows()
-            .into_keys()
-            .find(|l| decks::is_deck_label(l))
-    };
+    let target = front_deck(app);
     match target {
         Some(label) => {
             focus(app, &label);
