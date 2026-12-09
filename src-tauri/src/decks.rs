@@ -109,8 +109,39 @@ struct OpenDeck {
     file: FileId,
     /// The path the deck was opened or last saved under (for reopening at launch).
     path: std::path::PathBuf,
-    /// Held open so the advisory lock lasts as long as the deck is open.
-    _lock: Option<std::fs::File>,
+    /// The lock file for this path, held open so the lock lasts while the deck is open.
+    lock: Option<(std::path::PathBuf, std::fs::File)>,
+}
+
+/// Folder for the lock files that keep a second copy of Eigendeck off an open deck.
+/// The app sets it to a folder of its own at startup; tests and the CLI use a
+/// folder under the system temp folder.
+static LOCK_DIR: Lazy<Mutex<Option<std::path::PathBuf>>> = Lazy::new(|| Mutex::new(None));
+
+pub fn set_lock_dir(dir: std::path::PathBuf) {
+    *LOCK_DIR.lock().unwrap() = Some(dir);
+}
+
+/// The lock file for a deck path. The lock never goes on the deck file itself:
+/// SQLite locks that file with fcntl, and on macOS fcntl and flock locks conflict,
+/// so a flock there would stop SQLite from opening the deck. The name is a hash
+/// of the real path (case folded where file names usually ignore case), so a
+/// symlink and an atomic save, which replaces the file, keep the same lock.
+pub fn lock_path_for(path: &Path) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut key = real.to_string_lossy().into_owned();
+    if cfg!(any(target_os = "macos", windows)) {
+        key = key.to_lowercase();
+    }
+    let hash = Sha256::digest(key.as_bytes());
+    let name: String = hash.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let dir = LOCK_DIR
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join("eigendeck-open-locks"));
+    dir.join(format!("{name}.lock"))
 }
 
 static OPEN: Lazy<Mutex<HashMap<DeckKey, OpenDeck>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -134,23 +165,52 @@ pub fn register_open(deck: &DeckKey, path: &Path) -> Result<(), OpenError> {
         return Err(OpenError::AlreadyOpen(other.clone()));
     }
     if open.get(deck).is_some_and(|d| d.file == id) {
-        return Ok(()); // already ours (reopen, save in place)
+        return Ok(()); // already ours (reopen)
     }
-    let lock = lock_file(path)?;
+    // Saving in place replaces the file but keeps the path, so the deck keeps its
+    // lock; only a different path (Save As, another deck) takes a new one.
+    let lock_path = lock_path_for(path);
+    let kept = open
+        .get_mut(deck)
+        .and_then(|d| d.lock.take_if(|(p, _)| *p == lock_path));
+    let lock = match kept {
+        Some(l) => Some(l),
+        None => lock_file(&lock_path)?.map(|f| (lock_path, f)),
+    };
     open.insert(
         deck.clone(),
         OpenDeck {
             file: id,
             path: path.to_path_buf(),
-            _lock: lock,
+            lock,
         },
     );
     Ok(())
 }
 
+/// Take the lock on a deck's lock file. A folder or file we cannot create only
+/// loses the guard against a second copy of the app, so it opens the deck unlocked
+/// rather than refusing it. Windows has no lock here: the in-app registry covers
+/// one copy of the app, as before.
 #[cfg(unix)]
-fn lock_file(path: &Path) -> Result<Option<std::fs::File>, OpenError> {
-    let f = std::fs::File::open(path).map_err(|e| OpenError::Io(e.to_string()))?;
+fn lock_file(lock_path: &Path) -> Result<Option<std::fs::File>, OpenError> {
+    let opened = lock_path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(lock_path)
+        });
+    let f = match opened {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("[decks] no lock file at {}: {e}", lock_path.display());
+            return Ok(None);
+        }
+    };
     match f.try_lock() {
         Ok(()) => Ok(Some(f)),
         Err(std::fs::TryLockError::WouldBlock) => Err(OpenError::LockedElsewhere),
@@ -159,7 +219,7 @@ fn lock_file(path: &Path) -> Result<Option<std::fs::File>, OpenError> {
 }
 
 #[cfg(not(unix))]
-fn lock_file(_path: &Path) -> Result<Option<std::fs::File>, OpenError> {
+fn lock_file(_lock_path: &Path) -> Result<Option<std::fs::File>, OpenError> {
     Ok(None)
 }
 
@@ -223,7 +283,9 @@ mod tests {
     #[test]
     fn a_deck_locked_by_another_copy_of_eigendeck_is_refused() {
         let p = temp_deck_file("locked");
-        let other_app = std::fs::File::open(&p).unwrap();
+        let lock = lock_path_for(&p);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let other_app = std::fs::File::create(&lock).unwrap();
         other_app.try_lock().unwrap();
         let a = DeckKey("deck-la".into());
         assert!(matches!(
@@ -232,11 +294,37 @@ mod tests {
         ));
         drop(other_app);
         register_open(&a, &p).unwrap();
-        // While registered, the file is locked against another copy of the app.
-        let late = std::fs::File::open(&p).unwrap();
+        // While registered, the lock file is held against another copy of the app.
+        let late = std::fs::File::open(&lock).unwrap();
         assert!(late.try_lock().is_err());
         unregister_open(&a);
         assert!(late.try_lock().is_ok());
+    }
+
+    /// SQLite locks the deck file with fcntl, and on macOS fcntl and flock locks
+    /// conflict, so a flock on the deck file stops SQLite from opening it. The
+    /// cross-app lock must sit on a separate file, never on the database.
+    #[cfg(unix)]
+    #[test]
+    fn the_deck_file_itself_is_never_locked() {
+        let p = temp_deck_file("not-the-db");
+        let a = DeckKey("deck-nl".into());
+        register_open(&a, &p).unwrap();
+        let db = std::fs::File::open(&p).unwrap();
+        assert!(db.try_lock().is_ok(), "the deck file must stay free for SQLite's locks");
+        db.unlock().unwrap();
+        unregister_open(&a);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_and_its_target_share_one_lock_file() {
+        let p = temp_deck_file("lock-link");
+        let alias = p.parent().unwrap().join("alias.eigendeck");
+        std::os::unix::fs::symlink(&p, &alias).unwrap();
+        assert_eq!(lock_path_for(&alias), lock_path_for(&p));
+        let other = temp_deck_file("lock-other");
+        assert_ne!(lock_path_for(&other), lock_path_for(&p));
     }
 
     #[test]

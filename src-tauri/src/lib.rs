@@ -1257,6 +1257,11 @@ pub fn run() {
                 deckwindows::set_pending("main", path);
             }
 
+            // Lock files that keep a second copy of the app off an open deck (#36).
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                decks::set_lock_dir(dir.join("open-locks"));
+            }
+
             // macOS: reopen the decks that were open at the last quit, in their
             // window frames, when the system setting asks windows to be kept (#36).
             #[cfg(target_os = "macos")]

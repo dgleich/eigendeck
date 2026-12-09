@@ -3575,8 +3575,8 @@ mod tests {
         reregister_saved(&deck, p).unwrap();
         assert_ne!(crate::decks::file_id(&path).unwrap(), before, "atomic save should replace the file");
         assert_eq!(crate::decks::open_deck_for(&path), Some(deck.clone()));
-        let other_app = std::fs::File::open(&path).unwrap();
-        assert!(other_app.try_lock().is_err(), "the saved file should be locked");
+        let other_app = std::fs::File::open(crate::decks::lock_path_for(&path)).unwrap();
+        assert!(other_app.try_lock().is_err(), "the saved deck should stay locked");
         close_db(&deck).unwrap();
         assert!(other_app.try_lock().is_ok(), "closing releases the lock");
     }
