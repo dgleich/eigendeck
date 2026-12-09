@@ -76,3 +76,110 @@ MW-48 to MW-50, MW-52, and the second-display parts of MW-40 and MW-41.
 Shared code changed: `deckwindows.rs` (quit steps, toolbar install on window
 creation, MW-4 helper), `lib.rs` and `App.tsx` (one line: `native_toolbar_active`).
 The Linux side should rerun the e2e suite.
+
+## Second macOS pass, with computer use (later on 2026-12-09)
+
+A second session ran the cases left above, driving the app through computer use in
+background mode (clicks, menus and toolbar presses on a window that stays behind
+the user's work). Two environment notes. Building in `src-tauri/target` on the
+VirtualBuddy share fails, because the share hands back empty object files, so the
+build used `CARGO_TARGET_DIR=~/eigendeck-build/target`. And an unbundled
+`tauri dev` binary cannot be targeted by computer use, so the app ran as a debug
+bundle (`npm run tauri build -- --debug --bundles app`), with Finder opens sent as
+`open -a <bundle> <file>`. Background control cannot type into the web view, drive
+an Open or Save panel, or send most Cmd shortcuts, and full-screen control was not
+granted, so cases that need those are marked below.
+
+### Fixed
+
+- **A new deck window opened exactly on top of main** (the known bug). Every deck
+  window restored the one remembered window frame from localStorage, which all
+  windows share, so it jumped from the offset Rust gave it onto main. It affected
+  every new window, not only a second launch. Only main now keeps the remembered
+  frame (`keepsSavedBounds`). Checked in the app: a second deck now opens offset.
+- **A deck from a newer Eigendeck was silently downgraded** (MW-37).
+  `create_schema` stamped this build's version over format 99 and the session
+  kept writing. `open_db` now refuses a newer format with a message, and leaves
+  the file untouched. Checked in the app.
+- **A deck that could not save was closed anyway** (MW-49). `flushToSqlite`
+  swallowed a failed write, so Save marked the deck clean and the quit closed it.
+  On a full disk image the deck lost its last two slides without a word. The
+  flush now reports failure, Save says so and keeps the deck dirty and open, and
+  the quit stops. Checked in the app: the other deck saved and closed, the full
+  one stayed with an error, and after freeing space the next quit saved all of it.
+
+### Results
+
+Passed:
+
+- MW-13, in part. Slide > New Slide and the native toolbar act on their own
+  window's deck, the Window menu switches the front deck, and Cmd+Z undid only in
+  its own window (checked in each deck file). Cmd+S, Add Slide's shortcut and
+  Present's shortcut were not sent, since background control cannot send them.
+- MW-15. Each deck gets its own Security window titled with its deck; Settings
+  opens once for the app. (Neither test deck had linked files to list.)
+- MW-17 with two dirty decks. Save saved and closed d01, Cancel on d02 stopped the
+  quit, and a second quit with Don't Save closed d02 and quit.
+- MW-33. A symlink, a different-case name and `/tmp` against `/private/tmp` all
+  brought the open window forward; no second window. Finder aliases were not
+  tried, because Finder in this VM does not answer Apple Events, and Finder
+  resolves an alias before it sends the open anyway.
+- MW-37, with the fix above. A text file, a truncated deck and a corrupted deck
+  each fail with their own message; the open decks are unaffected.
+- MW-38. Eleven deck windows open, the Window menu lists them all, and switching
+  is immediate. Memory grew about 1.4 GB for eight more decks, roughly 175 MB per
+  deck window (app process plus its WebContent process, debug build).
+- MW-40, cold launch and missing file. The real setting could not be changed from
+  the session, so a throwaway build (never committed) forced
+  `mac_keeps_windows()` on and logged the Finder open. A Finder-style open of a
+  third deck at cold launch arrived before setup (`launched=false`), main took it,
+  the four saved decks reopened at their saved positions, and none opened twice.
+  With one saved file removed, the rest reopened and a message named it.
+- MW-41, in part. A deck window in full screen and another on the desktop: the
+  Window menu reaches both, switching Spaces each way.
+- MW-43. A seed setting (default title size) changed no open deck, and live
+  settings (Compact toolbar, the toolbar's insert buttons) changed every window at
+  once. The settings were put back afterwards.
+- MW-44, single display. Closing a deck's window while it presents in that window
+  ends the talk cleanly and frees the presenting slot: another deck can present
+  next. Presenting a second deck while one presents shows the MW-12 message.
+- MW-48. After a force quit with three edited decks, each reopened with what its
+  autosave had written, and nothing crossed between decks.
+- MW-49, with the fix above.
+- MW-50. With d01's unsaved prompt showing and d02 in front, Quit from the menu did
+  nothing (the prompt is app-modal). Saving d01 closed it; nothing was lost or
+  skipped.
+
+Not run, needs a person or a different setup:
+
+- MW-34 (Save As onto an open deck): needs the Save panel. The refusal is in
+  `storage.rs` (`is open in another window`) with unit tests.
+- MW-40 with the real "Close windows when quitting" setting turned off, and the
+  Finder double-click from Finder itself: changing the global setting was refused
+  in this session.
+- MW-45 and MW-46, and the second-display parts of MW-40, MW-41 and MW-44: the VM
+  has one display. Editing a deck while it presents needs projector mode.
+- MW-41: Cmd+` (cycling windows) and a window on a second regular desktop (Mission Control).
+- MW-52 (sleep and wake): sleeping the VM would suspend this session too.
+- MW-13: the keyboard shortcuts other than Cmd+Z.
+
+Found and not fixed:
+
+- Edit > Undo and Redo chosen from the menu bar do nothing to a deck, in one
+  window or several. They are AppKit's predefined items, which send `undo:` to the
+  web view; the app's undo listens for the Cmd+Z key, which reaches the page only
+  from the keyboard. Not specific to multiwindow.
+- A file that fails to open from outside leaves a new, empty Welcome window behind
+  (MW-37). Harmless, but a stray window.
+- Two Security windows from different decks open at the same position, one on top
+  of the other.
+- A quit that is cancelled part way keeps the decks it already closed closed (the
+  clean ones and any saved), like macOS document apps.
+- Don't Save keeps edits that autosave already wrote to the file, in one window or
+  several. This is the existing autosave design.
+
+Shared code changed in this pass: `App.tsx`, `windowLabels.ts`, `fileOps.ts`,
+`presentation.ts` and `storage.rs`. The Linux side should rerun the e2e suite.
+Testing used the debug bundle, which shares its bundle identifier with an
+installed Eigendeck, so its recent-files list now holds test decks from the
+session scratch folder.
