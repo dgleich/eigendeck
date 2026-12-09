@@ -53,8 +53,9 @@ pub fn take_restore_notes() -> Vec<String> {
 }
 
 pub fn note_focused(label: &str) {
-    if decks::is_deck_label(label) {
-        *LAST_FOCUSED.lock().unwrap() = label.to_string();
+    // A presenter or Security window in front stands for its own deck.
+    if let Ok(deck) = decks::deck_of_label(label) {
+        *LAST_FOCUSED.lock().unwrap() = deck.0;
     }
 }
 
@@ -570,11 +571,17 @@ mod tests {
         assert_eq!(take_pending("main").as_deref(), Some("/b.eigendeck"));
     }
 
+    /// A child window in front stands for its deck: with deck A's Security window
+    /// in front, Cmd+S and Undo act on A, not on the deck focused before it.
+    /// Settings belongs to no deck and leaves the front deck as it was.
     #[test]
-    fn only_deck_windows_count_as_focused() {
+    fn a_child_window_in_front_stands_for_its_deck() {
         note_focused("deck-f1");
+        note_focused("security-main");
+        assert_eq!(*LAST_FOCUSED.lock().unwrap(), "main");
+        note_focused("presenter-deck-f1");
+        assert_eq!(*LAST_FOCUSED.lock().unwrap(), "deck-f1");
         note_focused("settings");
-        note_focused("security-deck-f1");
         assert_eq!(*LAST_FOCUSED.lock().unwrap(), "deck-f1");
         note_focused("main");
     }
