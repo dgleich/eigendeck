@@ -816,6 +816,17 @@ function App() {
         const path = await invoke<string | null>('take_launch_file');
         if (path) await openRecentProject(path);
       } catch (e) { console.error('[boot] take_launch_file failed:', e); }
+      // macOS: decks saved at the last quit that could not be reopened (#36).
+      try {
+        const missing = await invoke<string[]>('take_restore_notes');
+        if (missing && missing.length) {
+          const names = missing.map((n) => `"${n}"`);
+          const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+          const { message } = await import('@tauri-apps/plugin-dialog');
+          await message(`Eigendeck could not reopen ${list}, because ${names.length === 1 ? 'the file was' : 'the files were'} moved or deleted.`,
+            { title: 'Some presentations were not reopened', kind: 'warning' });
+        }
+      } catch (e) { console.error('[boot] take_restore_notes failed:', e); }
     })
       .catch((e) => { console.error('[boot] tauri core import failed:', e); })
       // Only after the launch-file check resolves do we know whether to show the

@@ -2,6 +2,8 @@
 pub mod storage;
 pub mod decks;
 mod deckwindows;
+#[cfg(any(target_os = "macos", test))]
+mod restore;
 
 use tauri::menu::{AboutMetadataBuilder, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::image::Image;
@@ -1058,6 +1060,7 @@ pub fn run() {
             deckwindows::open_deck,
             deckwindows::request_quit,
             deckwindows::deck_close_ready,
+            deckwindows::take_restore_notes,
             youtube_shim_base,
             storage::db_open,
             storage::db_open_memory,
@@ -1197,6 +1200,30 @@ pub fn run() {
             // it via RunEvent::Opened instead (handled in run()).
             if let Some(path) = first_eigendeck_path(&args) {
                 deckwindows::set_pending("main", path);
+            }
+
+            // macOS: reopen the decks that were open at the last quit, in their
+            // window frames, when the system setting asks windows to be kept (#36).
+            #[cfg(target_os = "macos")]
+            if let Ok(dir) = app.path().app_config_dir() {
+                let launch = deckwindows::peek_pending("main");
+                let plan = restore::plan_restore(
+                    restore::load_list(&dir),
+                    restore::mac_keeps_windows(),
+                    launch.as_deref(),
+                    |p| std::path::Path::new(p).is_file(),
+                );
+                if let Some(first) = plan.main {
+                    if let (Some([x, y, w, h]), Some(win)) = (first.frame, app.get_webview_window("main")) {
+                        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                    }
+                    deckwindows::set_pending("main", first.path);
+                }
+                for deck in &plan.others {
+                    deckwindows::open_restored(app.handle(), deck);
+                }
+                deckwindows::set_restore_notes(plan.missing);
             }
 
             // Build menu bar (shared function — also used by update_recent_menu)

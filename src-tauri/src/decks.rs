@@ -107,6 +107,8 @@ impl std::fmt::Display for OpenError {
 
 struct OpenDeck {
     file: FileId,
+    /// The path the deck was opened or last saved under (for reopening at launch).
+    path: std::path::PathBuf,
     /// Held open so the advisory lock lasts as long as the deck is open.
     _lock: Option<std::fs::File>,
 }
@@ -139,6 +141,7 @@ pub fn register_open(deck: &DeckKey, path: &Path) -> Result<(), OpenError> {
         deck.clone(),
         OpenDeck {
             file: id,
+            path: path.to_path_buf(),
             _lock: lock,
         },
     );
@@ -158,6 +161,11 @@ fn lock_file(path: &Path) -> Result<Option<std::fs::File>, OpenError> {
 #[cfg(not(unix))]
 fn lock_file(_path: &Path) -> Result<Option<std::fs::File>, OpenError> {
     Ok(None)
+}
+
+/// The file `deck` has open, if any.
+pub fn open_deck_path(deck: &DeckKey) -> Option<std::path::PathBuf> {
+    OPEN.lock().unwrap().get(deck).map(|d| d.path.clone())
 }
 
 /// Forget that `deck` has a file open and release its lock.

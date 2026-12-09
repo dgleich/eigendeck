@@ -31,6 +31,27 @@ pub fn take_pending(label: &str) -> Option<String> {
     PENDING_OPEN.lock().unwrap().remove(label)
 }
 
+/// The file a window will open on boot, without taking it.
+#[cfg(target_os = "macos")]
+pub fn peek_pending(label: &str) -> Option<String> {
+    PENDING_OPEN.lock().unwrap().get(label).cloned()
+}
+
+/// Saved decks that could not be reopened at launch (their file names), shown once
+/// by the main window (#36, plan Task 3.5).
+static RESTORE_NOTES: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+#[cfg(target_os = "macos")]
+pub fn set_restore_notes(missing: Vec<String>) {
+    *RESTORE_NOTES.lock().unwrap() = missing;
+}
+
+/// The names of decks that could not be reopened at launch (cleared on read).
+#[tauri::command]
+pub fn take_restore_notes() -> Vec<String> {
+    std::mem::take(&mut *RESTORE_NOTES.lock().unwrap())
+}
+
 pub fn note_focused(label: &str) {
     if decks::is_deck_label(label) {
         *LAST_FOCUSED.lock().unwrap() = label.to_string();
@@ -93,7 +114,7 @@ pub fn route_open(
     }
     let label = format!("deck-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     set_pending(&label, path.to_string());
-    if let Err(e) = create_deck_window(app, &label, from) {
+    if let Err(e) = create_deck_window(app, &label, from, None) {
         take_pending(&label);
         return Err(e);
     }
@@ -105,7 +126,12 @@ pub fn route_open(
 
 /// Create a hidden deck window (its frontend shows it once loaded), the size of
 /// the window it was opened from and offset from it, like main's configuration.
-fn create_deck_window(app: &AppHandle, label: &str, near: Option<&str>) -> Result<(), String> {
+fn create_deck_window(
+    app: &AppHandle,
+    label: &str,
+    near: Option<&str>,
+    frame: Option<[f64; 4]>,
+) -> Result<(), String> {
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
             .title("Eigendeck")
@@ -123,6 +149,9 @@ fn create_deck_window(app: &AppHandle, label: &str, near: Option<&str>) -> Resul
                 .inner_size(size.width, size.height)
                 .position(pos.x + 30.0, pos.y + 30.0);
         }
+    }
+    if let Some([x, y, w, h]) = frame {
+        builder = builder.inner_size(w, h).position(x, y);
     }
     builder.build().map(|_| ()).map_err(|e| e.to_string())
 }
@@ -224,6 +253,9 @@ pub fn ask_close(app: &AppHandle, label: &str) {
 /// Quit the app, asking each deck window in turn. With no deck window, exit now.
 pub fn start_quit(app: &AppHandle) {
     let labels: Vec<String> = app.webview_windows().into_keys().collect();
+    // Remember what was open, so the next launch can reopen it (macOS, Task 3.5).
+    #[cfg(target_os = "macos")]
+    save_open_decks(app, &quit_order(labels.clone()));
     match begin_quit(labels) {
         Some(first) => {
             focus(app, &first);
@@ -269,11 +301,52 @@ pub fn deck_close_ready(app: AppHandle, window: tauri::WebviewWindow, ok: bool) 
     }
 }
 
+/// macOS: record the decks open in these windows, with their window frames, for
+/// the next launch to reopen.
+#[cfg(target_os = "macos")]
+fn save_open_decks(app: &AppHandle, labels: &[String]) {
+    let saved: Vec<crate::restore::SavedDeck> = labels
+        .iter()
+        .filter_map(|l| {
+            let path = decks::open_deck_path(&decks::DeckKey(l.clone()))?;
+            let frame = app.get_webview_window(l).and_then(|w| {
+                let scale = w.scale_factor().ok()?;
+                let pos = w.outer_position().ok()?.to_logical::<f64>(scale);
+                let size = w.inner_size().ok()?.to_logical::<f64>(scale);
+                Some([pos.x, pos.y, size.width, size.height])
+            });
+            Some(crate::restore::SavedDeck {
+                path: path.to_string_lossy().into_owned(),
+                frame,
+            })
+        })
+        .collect();
+    match app.path().app_config_dir() {
+        Ok(dir) => {
+            if let Err(e) = crate::restore::save_list(&dir, &saved) {
+                eprintln!("[deckwindows] could not save the open decks: {e}");
+            }
+        }
+        Err(e) => eprintln!("[deckwindows] no config folder to save the open decks: {e}"),
+    }
+}
+
+/// macOS: reopen a deck saved at the last quit in a new window at its frame.
+#[cfg(target_os = "macos")]
+pub fn open_restored(app: &AppHandle, deck: &crate::restore::SavedDeck) {
+    let label = format!("deck-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    set_pending(&label, deck.path.clone());
+    if let Err(e) = create_deck_window(app, &label, None, deck.frame) {
+        take_pending(&label);
+        eprintln!("[deckwindows] could not reopen {}: {e}", deck.path);
+    }
+}
+
 /// macOS: clicking the Dock icon with no deck window open opens a new, empty one.
 #[cfg(target_os = "macos")]
 pub fn open_empty_window(app: &AppHandle) {
     let label = format!("deck-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    if let Err(e) = create_deck_window(app, &label, None) {
+    if let Err(e) = create_deck_window(app, &label, None, None) {
         eprintln!("[deckwindows] could not open a window: {e}");
     }
 }
