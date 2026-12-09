@@ -24,5 +24,6 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -c "
   sleep 3
   node '$ROOT/e2e/check.mjs'; RC=\$?
   kill \$TD \$HS 2>/dev/null
+  rm -rf \"\$XDG_CACHE_HOME\" \"\$XDG_DATA_HOME\"   # this run's throwaway folders
   exit \$RC
 "
