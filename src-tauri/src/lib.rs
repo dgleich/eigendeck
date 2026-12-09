@@ -42,6 +42,8 @@ mod clip;
 mod debug;
 mod fscmds;
 mod llmtools;
+#[cfg(target_os = "macos")]
+mod mac_terminate;
 #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
 mod mac_toolbar;
 mod pasteboard;
@@ -1320,6 +1322,10 @@ pub fn run() {
             app.set_menu(menu)?;
 
             app.on_menu_event(move |app_handle, event| handle_menu(app_handle, event.id().0.as_str()));
+
+            // macOS: Dock Quit, logout and shutdown run the same quit as the menu.
+            #[cfg(target_os = "macos")]
+            mac_terminate::install(app.handle());
 
             // macOS: from here on a Finder open is delivered rather than left for main.
             #[cfg(target_os = "macos")]

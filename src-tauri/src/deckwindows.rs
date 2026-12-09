@@ -260,6 +260,8 @@ enum QuitStep {
     Ask(String),
     /// Close the window and exit: every deck has answered.
     Exit,
+    /// Keep the window open: the deck the quit asked said no, so the quit stops.
+    Stop,
 }
 
 /// The order quit asks deck windows in: main first, then the others by label.
@@ -292,7 +294,7 @@ fn answer_in(
     }
     if !ok {
         *quit = None;
-        return QuitStep::Nothing;
+        return QuitStep::Stop;
     }
     let q = quit.as_mut().expect("asked implies a quit");
     while let Some(next) = q.rest.pop_front() {
@@ -316,6 +318,83 @@ pub fn ask_close(app: &AppHandle, label: &str) {
     let _ = app.emit_to(label, "check-close", ());
 }
 
+/// What the app answers a quit the system asked for (macOS `terminate:`).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+pub enum SystemQuit {
+    /// Terminate now: no deck window is open.
+    Now,
+    /// Wait: a quit is asking the deck windows, and its end gives the answer.
+    Later,
+}
+
+/// A quit the system asked for. A quit already running answers for it; otherwise
+/// one begins over these windows. Returns the answer and, when a quit began, the
+/// first deck window to ask.
+#[cfg(any(target_os = "macos", test))]
+fn system_quit_in(quit: &mut Option<Quit>, labels: Vec<String>) -> (SystemQuit, Option<String>) {
+    if quit.is_some() {
+        return (SystemQuit::Later, None);
+    }
+    match begin_quit_in(quit, labels) {
+        Some(first) => (SystemQuit::Later, Some(first)),
+        None => (SystemQuit::Now, None),
+    }
+}
+
+/// macOS: the system is waiting for the running quit to say whether it may
+/// terminate (we answered its `terminate:` with "later").
+#[cfg(target_os = "macos")]
+static SYSTEM_WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// macOS: Dock Quit, logout, restart or shutdown. Runs the same quit as the Quit
+/// menu item and tells AppKit whether to terminate now or wait for it.
+#[cfg(target_os = "macos")]
+pub fn system_quit(app: &AppHandle) -> SystemQuit {
+    use std::sync::atomic::Ordering;
+    let labels: Vec<String> = app.webview_windows().into_keys().collect();
+    let (answer, first) = {
+        let mut quit = QUIT.lock().unwrap();
+        if quit.is_none() {
+            save_open_decks(app, &quit_order(labels.clone()));
+        }
+        system_quit_in(&mut quit, labels)
+    };
+    match answer {
+        SystemQuit::Now => crate::storage::close_all_dbs(),
+        SystemQuit::Later => {
+            SYSTEM_WAITING.store(true, Ordering::SeqCst);
+            if let Some(first) = first {
+                focus(app, &first);
+                ask_close(app, &first);
+            }
+        }
+    }
+    answer
+}
+
+/// Every deck has answered yes: close the databases and exit (on macOS, by
+/// letting a waiting system quit go ahead).
+fn finish_quit(app: &AppHandle) {
+    crate::storage::close_all_dbs();
+    #[cfg(target_os = "macos")]
+    if SYSTEM_WAITING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        crate::mac_terminate::reply(app, true);
+        return;
+    }
+    app.exit(0);
+}
+
+/// A deck said no and the quit stopped. On macOS a waiting system quit is told
+/// not to terminate (a logout or shutdown is then cancelled, as with any Mac app
+/// that has a document to review).
+fn quit_stopped(_app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if SYSTEM_WAITING.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        crate::mac_terminate::reply(_app, false);
+    }
+}
+
 /// Quit the app, asking each deck window in turn. With no deck window, exit now.
 pub fn start_quit(app: &AppHandle) {
     let labels: Vec<String> = app.webview_windows().into_keys().collect();
@@ -328,10 +407,7 @@ pub fn start_quit(app: &AppHandle) {
             focus(app, &first);
             ask_close(app, &first);
         }
-        None => {
-            crate::storage::close_all_dbs();
-            app.exit(0);
-        }
+        None => finish_quit(app),
     }
 }
 
@@ -355,19 +431,17 @@ pub fn deck_close_ready(
     let step = answer_in(&mut QUIT.lock().unwrap(), &label, ok, |l| {
         l != label && app.get_webview_window(l).is_some()
     });
-    if step != QuitStep::Nothing {
+    if !matches!(step, QuitStep::Nothing | QuitStep::Stop) {
         let _ = window.destroy();
     }
     match step {
         QuitStep::Nothing | QuitStep::CloseOnly => {}
+        QuitStep::Stop => quit_stopped(&app),
         QuitStep::Ask(next) => {
             focus(&app, &next);
             ask_close(&app, &next);
         }
-        QuitStep::Exit => {
-            crate::storage::close_all_dbs();
-            app.exit(0);
-        }
+        QuitStep::Exit => finish_quit(&app),
     }
     Ok(())
 }
@@ -511,10 +585,38 @@ mod tests {
     fn a_no_from_the_asked_deck_stops_the_quit() {
         let all = |_: &str| true;
         let (mut q, _) = quit_over(&["main", "deck-a"]);
-        assert_eq!(answer_in(&mut q, "main", false, all), QuitStep::Nothing);
+        assert_eq!(answer_in(&mut q, "main", false, all), QuitStep::Stop);
         assert!(q.is_none());
         // With no quit running, an answer just closes its own window.
         assert_eq!(answer_in(&mut q, "deck-a", true, all), QuitStep::CloseOnly);
+    }
+
+    /// Dock Quit, logout and shutdown reach the app as a system quit: with deck
+    /// windows open it waits on the same quit as the menu item; with none it
+    /// terminates at once; and with a quit already running it waits on that one.
+    #[test]
+    fn a_system_quit_runs_the_menu_quit_or_terminates_with_no_decks() {
+        let mut q = None;
+        let labels = |ls: &[&str]| ls.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            system_quit_in(&mut q, labels(&["deck-a", "main"])),
+            (SystemQuit::Later, Some("main".into()))
+        );
+        assert_eq!(
+            system_quit_in(&mut q, labels(&["deck-a", "main"])),
+            (SystemQuit::Later, None)
+        );
+        assert_eq!(
+            q.as_ref().map(|q| q.asking.as_str()),
+            Some("main"),
+            "the running quit is kept"
+        );
+        let mut none = None;
+        assert_eq!(
+            system_quit_in(&mut none, labels(&["settings"])),
+            (SystemQuit::Now, None)
+        );
+        assert!(none.is_none());
     }
 
     #[test]
