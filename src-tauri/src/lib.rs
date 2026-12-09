@@ -1321,6 +1321,10 @@ pub fn run() {
 
             app.on_menu_event(move |app_handle, event| handle_menu(app_handle, event.id().0.as_str()));
 
+            // macOS: from here on a Finder open is delivered rather than left for main.
+            #[cfg(target_os = "macos")]
+            deckwindows::LAUNCHED.store(true, std::sync::atomic::Ordering::SeqCst);
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1391,14 +1395,12 @@ pub fn run() {
                     })
                 });
                 if let Some(path) = path {
-                    let any_deck_window = _app_handle
-                        .webview_windows()
-                        .keys()
-                        .any(|l| decks::is_deck_label(l));
-                    if any_deck_window {
-                        deckwindows::deliver_external_open(_app_handle, path);
-                    } else {
-                        deckwindows::set_pending("main", path);
+                    let launched = deckwindows::LAUNCHED.load(std::sync::atomic::Ordering::SeqCst);
+                    match deckwindows::finder_open_route(launched) {
+                        deckwindows::FinderOpen::Deliver => {
+                            deckwindows::deliver_external_open(_app_handle, path)
+                        }
+                        deckwindows::FinderOpen::WaitForMain => deckwindows::set_pending("main", path),
                     }
                 }
             }

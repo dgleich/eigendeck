@@ -186,6 +186,30 @@ pub fn deliver_external_open(app: &AppHandle, path: String) {
     }
 }
 
+/// Where a file opened from Finder goes (macOS).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+pub enum FinderOpen {
+    /// Launch has not finished, so main is not up yet: main opens it on boot.
+    WaitForMain,
+    /// The app is running: deliver it to the front deck, or open a window for it
+    /// when none is open (the app keeps running with no windows on macOS).
+    Deliver,
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub fn finder_open_route(launched: bool) -> FinderOpen {
+    if launched {
+        FinderOpen::Deliver
+    } else {
+        FinderOpen::WaitForMain
+    }
+}
+
+/// macOS: set once setup has finished and the main window exists.
+#[cfg(target_os = "macos")]
+pub static LAUNCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Open a deck: focus it if already open, open it in the asking window if that
 /// window may take it, or create a new deck window for it. Async because creating
 /// a window from a synchronous command deadlocks on Windows.
@@ -497,6 +521,15 @@ mod tests {
         let (mut q, _) = quit_over(&["main", "deck-a", "deck-b"]);
         let open = |l: &str| l != "deck-a";
         assert_eq!(answer_in(&mut q, "main", true, open), QuitStep::Ask("deck-b".into()));
+    }
+
+    /// #36: on macOS the app keeps running with no windows, so a Finder open after
+    /// launch must open a window, never wait for a main window that is gone. Only
+    /// an open that arrives before launch finishes waits for main.
+    #[test]
+    fn a_finder_open_waits_for_main_only_during_launch() {
+        assert_eq!(finder_open_route(false), FinderOpen::WaitForMain);
+        assert_eq!(finder_open_route(true), FinderOpen::Deliver);
     }
 
     #[test]
