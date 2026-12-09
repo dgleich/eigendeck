@@ -441,6 +441,54 @@ rotation. See *SQLite Storage* under Architectural Decisions for the full model.
 
 ---
 
+## Several Decks at Once
+
+Eigendeck can have several decks open at once, each in its own window (#36). One app
+process runs every window. Each deck window has its own store, undo history, autosave,
+and SQLite connection, so an edit, an undo, or a save in one deck never touches
+another. The design is in `docs/superpowers/specs/2026-12-07-multiwindow-design.md`,
+and the macOS cases a test driver will run are in `docs/macos-test-cases.md`.
+
+**Window labels.** The first deck window is `main`, and every later one is
+`deck-<id>`. A deck's child windows carry their owner in the label, as
+`presenter-<owner>` and `security-<owner>`. Rust keys each deck's database by its
+window label (`decks.rs`), and window events go to one window with `emit_to`, never
+to every window. The frontend listens with `listenHere` for the same reason.
+
+**Opening a deck.** Opening a file that is already open raises its window. Opening a
+file from a window that still holds an untouched new deck opens it in that window;
+any other open gets a new window. Eigendeck takes an advisory lock on each open file
+on macOS and Linux, so a second copy of the app refuses a deck the first one has
+open. Save As and New refuse a target file that another window has open, and they
+check before anything changes.
+
+**Menus.** A menu item acts on the deck window in front. When that window closes,
+the next item goes to the deck window that is now in front.
+
+**Closing and quitting.** Each deck window asks about its own unsaved changes when
+it closes. Quit visits the decks one at a time, main first. If you cancel, or a save
+fails, the quit stops and every deck still open keeps its window.
+
+**Presenting.** One deck presents at a time. A second deck that tries to present is
+refused with a message, and it may present once the first talk ends. Closing a
+presenting deck ends its talk and closes its presenter window.
+
+**Security and Settings.** Each deck has its own Security window, titled with the
+deck's title, or its file name when it has no title. The Settings window is shared
+by the whole app.
+
+**macOS.** Closing the last deck window keeps the app running, and clicking the Dock
+icon opens a new deck. When the system setting "Close windows when quitting an
+application" is off, relaunching reopens the decks that were open at quit, in their
+window frames, and names any deck whose file has gone. The list lives in
+`open-decks.json` in the app's config folder. The native toolbar for every deck
+window and the Window menu list of decks still need their macOS work.
+
+Copying slides between decks has its own design and issue
+(`docs/superpowers/specs/2026-12-08-cross-deck-copy-design.md`, #217).
+
+---
+
 ## Native Menu Bar
 
 The native menu bar is **platform-native** (macOS / Windows / Linux differ — app

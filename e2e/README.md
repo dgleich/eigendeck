@@ -73,6 +73,28 @@ budget for documented-optional steps, so they gate:
   design — the app never reads an untrusted linked file, so it cannot learn it is
   missing) stay soft.
 
+### Several decks at once (#36)
+
+The multiwindow probes open a second deck with the `openRecent` seam, which runs the
+same `open_deck` routing as File → Open, and switch WebDriver window handles to drive
+each deck. They copy `intro-slide` as deck A and `graph-explorer` as `b.eigendeck`.
+
+- **multiwindow-open-probe.mjs**: each deck opens in its own window and keeps its own
+  edits and undo. A deck already open, directly or through a symlink, is not opened
+  twice. Saving onto a deck open in another window is refused, and the Welcome window
+  takes the opened deck itself (MW-1, MW-2, MW-3, MW-33, MW-34).
+- **multiwindow-quit-probe.mjs**: a clean window closes on its own, and a dirty one
+  asks first. Quit asks each deck in turn, and Cancel or a failed save stops it with
+  the window kept (MW-17, MW-49).
+- **multiwindow-menu-probe.mjs**: a menu item, run through `menu_action`, acts on
+  the deck window in front only (MW-13).
+- **multiwindow-present-probe.mjs**: one deck presents at a time, and closing a
+  presenting deck ends its talk (MW-12, MW-44).
+- **multiwindow-security-probe.mjs**: each deck opens its own Security window,
+  titled with its deck, and closing a deck closes its window (MW-15).
+
+The macOS-only cases wait for the macOS test driver (`docs/macos-test-cases.md`).
+
 ### Not yet gated (intentionally excluded)
 
 The rule is about assertions, not breadth. A broad probe is gated once its
