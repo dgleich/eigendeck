@@ -1,7 +1,7 @@
 # Native macOS NSToolbar — implementation notes
 
-Engineering notes for `src-tauri/src/mac_toolbar.rs` (the native `NSToolbar` on the
-main window). It's a **default cargo feature** (`mac-toolbar`) now, so a normal
+Engineering notes for `src-tauri/src/mac_toolbar.rs` (the native `NSToolbar`, one
+per deck window since #36). It's a **default cargo feature** (`mac-toolbar`) now, so a normal
 `tauri build` / `tauri dev` on macOS includes it; the code is also
 `cfg(target_os = "macos")`-gated so it's inert elsewhere. Build without it via
 `--no-default-features`. Written after a long round of AppKit/objc2 fights so we
@@ -26,8 +26,17 @@ were expensive.
 - **Delegate:** `ToolbarDelegate` (`define_class!`, `MainThreadOnly`) implements
   `NSToolbarDelegate`. `toolbar:itemForItemIdentifier:` (`item_for`) builds each
   item; `toolbarDefaultItemIdentifiers:` / `toolbarAllowedItemIdentifiers:` return
-  the layout. The delegate + toolbar live in main-thread `thread_local`s (they're
-  `!Send`); commands from JS hop via `window.run_on_main_thread`.
+  the layout. Delegates and toolbars live in main-thread `thread_local` maps keyed
+  by window label (they're `!Send`); commands from JS hop via
+  `window.run_on_main_thread` and pass their window's label. Each delegate stores
+  its label, so `toolbar:action` / `toolbar:field` go to that window only.
+  `install(app, label)` runs for main at setup and for every deck window as it is
+  created; `remove(label)` runs when the window is destroyed.
+- **One identifier per window:** AppKit keeps toolbars that share an identifier in
+  step (visibility, display mode, inserted items), so each window's `NSToolbar` is
+  created as `EigendeckToolbar-<label>`. With a shared identifier, one deck hiding
+  its toolbar (welcome screen, presenting) or showing its Jupyter item would change
+  every window.
 - **Items:** 5 SF-Symbol **buttons** (Add Slide / Add Build / Save / Export /
   Present) that post a Rust→JS `toolbar:action` event; editable **text fields**
   (title, Author, Venue) that post `toolbar:field`; a conditional **Jupyter**

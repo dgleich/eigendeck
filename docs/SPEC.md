@@ -486,9 +486,13 @@ icon opens a new deck. When the system setting "Close windows when quitting an
 application" is off, relaunching reopens the decks that were open at quit, in their
 window frames, and names any deck whose file has gone. The list lives in
 `open-decks.json` in the app's config folder. A file opened from Finder after every
-window has closed opens in a new window. For now only the main window shows the
-native toolbar, and other deck windows show the HTML toolbar. A native toolbar for
-every deck window and the Window menu list of decks still need their macOS work.
+window has closed opens in a new window. Dock Quit, logging out and shutting down
+run the same quit as the Quit menu item: each deck is asked in turn, and cancelling
+one stops the logout or shutdown. Every deck window has its own native toolbar,
+whose buttons and fields act on that window's deck. The Window menu lists the open
+decks by title and raises the one you choose. A window's title is its deck's file
+name, plus the folder name when another open deck has the same file name, such as
+"kdd — 2025" and "kdd — 2026".
 
 Copying slides between decks has its own design and issue
 (`docs/superpowers/specs/2026-12-08-cross-deck-copy-design.md`, #217).
