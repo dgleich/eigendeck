@@ -65,7 +65,7 @@ import { selectAllTarget } from './lib/selectAll';
 import type { PasteRep } from './lib/pasteAs';
 import { buildEmbeddedFontFacesCSS } from './lib/fonts';
 import { getMissingAssets } from './lib/missingAssets';
-import { childLabel, listenHere, ownLabel } from './lib/windowLabels';
+import { childLabel, keepsSavedBounds, listenHere, ownLabel } from './lib/windowLabels';
 
 /** Claim the app's one presenting slot for this deck (#36): false, with a message,
  *  when another deck is presenting. Outside Tauri (tests) there is no slot. */
@@ -870,7 +870,7 @@ function App() {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         win = getCurrentWindow();
-        const saved = localStorage.getItem('eigendeck-window-bounds');
+        const saved = keepsSavedBounds(ownLabel()) ? localStorage.getItem('eigendeck-window-bounds') : null;
         if (saved) {
           const { x, y, width, height } = JSON.parse(saved);
           const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/dpi');
@@ -892,6 +892,8 @@ function App() {
   // Save window position/size on move/resize (debounced)
   useEffect(() => {
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    // Only main remembers its frame; see keepsSavedBounds (#36).
+    if (!keepsSavedBounds(ownLabel())) return;
     const saveWindowBounds = async () => {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');

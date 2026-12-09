@@ -1,6 +1,6 @@
 // #36: window labels in the frontend follow the same rules as src-tauri/src/decks.rs.
 import { describe, it, expect } from 'vitest';
-import { isDeckLabel, childLabelOf, ownerOf } from './windowLabels';
+import { isDeckLabel, childLabelOf, ownerOf, keepsSavedBounds } from './windowLabels';
 
 describe('window labels', () => {
   it('deck windows are main and deck-<id>', () => {
@@ -23,5 +23,10 @@ describe('window labels', () => {
 
   it('windows without a deck have no owner', () => {
     for (const l of ['settings', 'presenter', 'security', 'presenter-settings', 'other']) expect(ownerOf(l)).toBeNull();
+  });
+
+  it('only main keeps the remembered window frame, so new deck windows stay offset', () => {
+    expect(keepsSavedBounds('main')).toBe(true);
+    for (const l of ['deck-a1', 'presenter-main', 'security-deck-a1', 'settings']) expect(keepsSavedBounds(l)).toBe(false);
   });
 });

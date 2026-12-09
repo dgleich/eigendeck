@@ -42,6 +42,16 @@ export function ownLabel(): string {
   }
 }
 
+/**
+ * Whether a window keeps the app's one remembered window frame (saved in
+ * localStorage, which every window shares). Only main does: another deck window
+ * takes the frame Rust gave it, offset from the window it was opened from or
+ * restored from the last quit, and must not jump on top of main (#36).
+ */
+export function keepsSavedBounds(label: string): boolean {
+  return label === 'main';
+}
+
 /** The label of this deck window's child window of `kind`. */
 export function childLabel(kind: ChildKind): string {
   return childLabelOf(kind, ownLabel());
