@@ -53,6 +53,20 @@ runners turned out to leak about 5,600 temporary folders, which filled the disk 
 let WebKit drop an 840 MB core file in the repo. The runners now remove each run's
 folders.
 
+## What the final review found
+
+A fresh reviewer read the whole branch at the end and found problems the tests
+could not see. The worst was the lock. It used flock on the deck file, which
+Linux keeps apart from SQLite's fcntl locks, but macOS does not, so on a Mac every
+deck would have failed to open. The lock now sits on a separate lock file in the
+app's data folder. Quit also moved on when any window answered, so a deck closing
+on its own during a quit could make the app exit with main's unsaved prompt still
+up. An e2e probe reproduced that before the fix. On macOS, a second deck window
+drove main's native toolbar and could rename main's deck, and a file opened from
+Finder after every window closed was lost. With a Security window in front, menu
+items went to the wrong deck. Each fix has a test that failed first. Four smaller
+findings wait, and are listed below.
+
 ## What is left
 
 The native toolbar for every deck window, the Window menu list of decks, folder names
@@ -60,3 +74,11 @@ in window titles (MW-4), and every `#[cfg(target_os = "macos")]` path, including
 relaunch restore, need a session on a Mac. Linux cannot compile that code. The
 macOS cases in `docs/macos-test-cases.md` are the acceptance list. Issue #36 stays
 open until they pass.
+
+The review's smaller findings are not fixed yet. A failed open removes the
+window's registration of the file it had before, which the frontend avoids today
+by closing first. A pending open outlives a window destroyed before it booted, so
+that file then looks open in a window that is gone. File watchers keep running
+after their deck window closes. A second launch with main closed focuses nothing,
+File menu items do nothing on Linux and Windows when only Settings is open, and
+menu_action and request_quit accept any window.

@@ -457,17 +457,21 @@ to every window. The frontend listens with `listenHere` for the same reason.
 
 **Opening a deck.** Opening a file that is already open raises its window. Opening a
 file from a window that still holds an untouched new deck opens it in that window;
-any other open gets a new window. Eigendeck takes an advisory lock on each open file
-on macOS and Linux, so a second copy of the app refuses a deck the first one has
-open. Save As and New refuse a target file that another window has open, and they
+any other open gets a new window. On macOS and Linux each open deck also holds a
+lock file in the app's data folder, named by a hash of the deck's real path, so a
+second copy of the app refuses a deck the first one has open. The lock never goes
+on the deck file itself, because SQLite locks that file and on macOS the two kinds
+of lock conflict. Save As and New refuse a target file that another window has open, and they
 check before anything changes.
 
-**Menus.** A menu item acts on the deck window in front. When that window closes,
-the next item goes to the deck window that is now in front.
+**Menus.** A menu item acts on the deck window in front. A Security or presenter
+window in front stands for its own deck. When the front window closes, the next
+item goes to the deck window that is now in front.
 
 **Closing and quitting.** Each deck window asks about its own unsaved changes when
-it closes. Quit visits the decks one at a time, main first. If you cancel, or a save
-fails, the quit stops and every deck still open keeps its window.
+it closes. Quit visits the decks one at a time, main first, and moves on only when the deck
+it asked answers. If you cancel, or a save fails, the quit stops and every deck
+still open keeps its window.
 
 **Presenting.** One deck presents at a time. A second deck that tries to present is
 refused with a message, and it may present once the first talk ends. Closing a
@@ -481,8 +485,10 @@ by the whole app.
 icon opens a new deck. When the system setting "Close windows when quitting an
 application" is off, relaunching reopens the decks that were open at quit, in their
 window frames, and names any deck whose file has gone. The list lives in
-`open-decks.json` in the app's config folder. The native toolbar for every deck
-window and the Window menu list of decks still need their macOS work.
+`open-decks.json` in the app's config folder. A file opened from Finder after every
+window has closed opens in a new window. For now only the main window shows the
+native toolbar, and other deck windows show the HTML toolbar. A native toolbar for
+every deck window and the Window menu list of decks still need their macOS work.
 
 Copying slides between decks has its own design and issue
 (`docs/superpowers/specs/2026-12-08-cross-deck-copy-design.md`, #217).
