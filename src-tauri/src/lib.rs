@@ -1056,6 +1056,8 @@ pub fn run() {
             update_recent_menu,
             deckwindows::take_launch_file,
             deckwindows::open_deck,
+            deckwindows::request_quit,
+            deckwindows::deck_close_ready,
             youtube_shim_base,
             storage::db_open,
             storage::db_open_memory,
@@ -1204,12 +1206,12 @@ pub fn run() {
 
             app.on_menu_event(move |app_handle, event| {
                 let id = event.id().0.as_str();
+                // Quit asks each deck window in turn about unsaved changes (#36).
+                if id == "quit" {
+                    deckwindows::start_quit(app_handle);
+                    return;
+                }
                 if let Some(window) = app_handle.get_webview_window("main") {
-                    // Handle quit — same as close, check for unsaved changes
-                    if id == "quit" {
-                        let _ = window.emit("check-close", ());
-                        return;
-                    }
                     // Handle devtools toggle on Rust side. No debug_assertions
                     // gate: the `devtools` Cargo feature is enabled for all
                     // profiles (Cargo.toml), so open/close/is_devtools_open are
@@ -1240,19 +1242,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Close handling is scoped to the MAIN window. The secondary
-            // presenter window (dual-screen / test mode) must close on its own
-            // WITHOUT running the main window's unsaved-changes-then-quit flow —
-            // otherwise closing the projector window quit the whole app. It also
-            // must not close the shared DB.
-            let is_main = window.label() == "main";
+            // Each deck window closes on its own after asking about unsaved changes;
+            // a presenter or Security window closes without that, and never closes a
+            // deck's database (#36).
             match event {
                 tauri::WindowEvent::Focused(true) => deckwindows::note_focused(window.label()),
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if is_main {
-                        // Ask the frontend if there are unsaved changes.
-                        let _ = window.emit("check-close", ());
+                    if decks::is_deck_label(window.label()) {
+                        // Ask only this deck window about unsaved changes (#36); it
+                        // answers with deck_close_ready, which closes it.
                         api.prevent_close();
+                        deckwindows::ask_close(window.app_handle(), window.label());
                     } else if window.label().starts_with("presenter-") {
                         // A presenter window closing tells only its own deck window
                         // to leave the dual-screen speaker view (#36); let it close.
@@ -1279,6 +1279,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app_handle, _event| {
+            // macOS: closing the last deck window leaves the app running, like a Mac
+            // app; it exits only when quitting. Clicking the Dock icon with no deck
+            // window open opens a new one (#36).
+            #[cfg(target_os = "macos")]
+            match &_event {
+                tauri::RunEvent::ExitRequested { code: None, api, .. } if !deckwindows::is_quitting() => {
+                    api.prevent_exit();
+                }
+                tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                    let any_deck = _app_handle.webview_windows().keys().any(|l| decks::is_deck_label(l));
+                    if !any_deck {
+                        deckwindows::open_empty_window(_app_handle);
+                    }
+                }
+                _ => {}
+            }
             // macOS delivers double-click / "open with" as an Apple Event
             // surfaced here (no CLI arg; RunEvent::Opened is macOS-only).
             // Forward to the running window, or stash if the window isn't up

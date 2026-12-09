@@ -68,6 +68,15 @@ import { buildEmbeddedFontFacesCSS } from './lib/fonts';
 import { getMissingAssets } from './lib/missingAssets';
 import { childLabel, listenHere } from './lib/windowLabels';
 
+/** Answer Rust's check-close for this deck window (#36): yes closes it (and, while
+ *  quitting, moves on to the next deck window); no keeps it open and stops a quit. */
+async function answerClose(ok: boolean): Promise<void> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('deck_close_ready', { ok });
+  } catch (e) { console.error('[close] deck_close_ready failed:', e); }
+}
+
 // Wire built-in element types into the sync/link lifecycle registry once, at
 // module load — before any free/merge action can fire.
 registerNotebookLifecycle();
@@ -885,8 +894,10 @@ function App() {
     let unlisten: (() => void) | null = null;
     (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
-        unlisten = await listen('check-close', async () => {
+        // Rust asks only this deck window (#36); the answer goes back through
+        // deck_close_ready, which closes this window and, while quitting, asks the
+        // next deck window. Cancel or a failed save answers no and stops a quit.
+        unlisten = await listenHere('check-close', async () => {
           if (closingRef.current) return;
           // Cmd+Q fires both the "quit" menu event AND a window
           // CloseRequested — both emit check-close. Drop duplicates while
@@ -905,11 +916,10 @@ function App() {
               await flushAllOverlays();
               // Drain any queued writes too: an autosave still inside its debounce
               // window can leave rows queued even when isDirty is false, and
-              // force_quit's DB close only checkpoints the WAL — it doesn't run
+              // closing the deck's database only checkpoints the WAL — it doesn't run
               // this flush. Without it those edits are lost on a "clean" quit.
               await flushToSqlite();
-              const { invoke } = await import('@tauri-apps/api/core');
-              await invoke('force_quit');
+              await answerClose(true);
               return;
             }
             const title = state.presentation.title || 'Untitled';
@@ -921,7 +931,7 @@ function App() {
               const result = await invoke<string>('show_unsaved_dialog', { title, hasFile });
               if (result === 'save') { handleUnsavedSave(); return; }
               if (result === 'discard') { handleUnsavedDiscard(); return; }
-              if (result === 'cancel') return;
+              if (result === 'cancel') { await answerClose(false); return; }
               // 'fallback' — fall through to in-app modal below.
             } catch (e) {
               console.warn('Native unsaved dialog failed, using modal:', e);
@@ -943,28 +953,29 @@ function App() {
     try {
       await flushToSqlite();
       await saveProject();           // prompts for path if untitled
-      // After save the store is clean; re-emit so we go through the quit path
+      // Saved: this deck may close. Still dirty (the Save As prompt was cancelled,
+      // or the save failed): keep it open and stop any quit.
       if (!usePresentationStore.getState().isDirty) {
         closingRef.current = true;
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('force_quit');
+        await answerClose(true);
+      } else {
+        await answerClose(false);
       }
-      // If still dirty (user cancelled the Save As prompt), do nothing —
-      // user is back in the editor; let them try again.
     } catch (e) {
       console.error('Save before quit failed:', e);
+      await answerClose(false);
     }
   }, []);
 
   const handleUnsavedDiscard = useCallback(async () => {
     setUnsavedDialog(null);
     closingRef.current = true;
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('force_quit');
+    await answerClose(true);
   }, []);
 
   const handleUnsavedCancel = useCallback(() => {
     setUnsavedDialog(null);
+    void answerClose(false);
   }, []);
 
   // Start presenting — try projector mode (multi-monitor) first when enabled,

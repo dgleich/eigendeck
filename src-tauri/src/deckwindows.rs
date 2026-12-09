@@ -172,9 +172,143 @@ pub fn take_launch_file(window: tauri::WebviewWindow) -> Option<String> {
     take_pending(window.label())
 }
 
+// ---------------------------------------------------------------------------
+// Closing and quitting (#36, plan Task 3.4). Closing a deck window asks only that
+// window about unsaved changes; the window answers with deck_close_ready and Rust
+// destroys it (which closes its database and child windows). Quitting asks each
+// deck window in turn, main first: each "yes" closes that deck and asks the next,
+// and a "no" (Cancel, or a save that failed) stops the quit with the rest open,
+// the way a Mac app reviews unsaved documents. The app exits after the last deck.
+
+/// The deck windows still to be asked while a quit is running (None otherwise).
+static QUIT_QUEUE: Lazy<Mutex<Option<std::collections::VecDeque<String>>>> =
+    Lazy::new(|| Mutex::new(None));
+
+/// The order quit asks deck windows in: main first, then the others by label.
+fn quit_order(mut labels: Vec<String>) -> Vec<String> {
+    labels.retain(|l| decks::is_deck_label(l));
+    labels.sort_by(|a, b| (a != "main").cmp(&(b != "main")).then(a.cmp(b)));
+    labels
+}
+
+/// Begin a quit over these deck windows; returns the first one to ask.
+fn begin_quit(labels: Vec<String>) -> Option<String> {
+    let mut q: std::collections::VecDeque<String> = quit_order(labels).into();
+    let first = q.pop_front();
+    *QUIT_QUEUE.lock().unwrap() = Some(q);
+    first
+}
+
+/// The next deck window to ask, or None when every deck has answered.
+fn advance_quit() -> Option<String> {
+    QUIT_QUEUE
+        .lock()
+        .unwrap()
+        .as_mut()
+        .and_then(|q| q.pop_front())
+}
+
+fn cancel_quit() {
+    *QUIT_QUEUE.lock().unwrap() = None;
+}
+
+pub fn is_quitting() -> bool {
+    QUIT_QUEUE.lock().unwrap().is_some()
+}
+
+/// Ask one deck window whether it may close (it shows the unsaved prompt if needed).
+pub fn ask_close(app: &AppHandle, label: &str) {
+    let _ = app.emit_to(label, "check-close", ());
+}
+
+/// Quit the app, asking each deck window in turn. With no deck window, exit now.
+pub fn start_quit(app: &AppHandle) {
+    let labels: Vec<String> = app.webview_windows().into_keys().collect();
+    match begin_quit(labels) {
+        Some(first) => {
+            focus(app, &first);
+            ask_close(app, &first);
+        }
+        None => {
+            cancel_quit();
+            crate::storage::close_all_dbs();
+            app.exit(0);
+        }
+    }
+}
+
+/// Quit, from the frontend (and the same path the Quit menu item takes).
+#[tauri::command]
+pub fn request_quit(app: AppHandle) {
+    start_quit(&app);
+}
+
+/// A deck window's answer to check-close: `ok` closes it (and, while quitting,
+/// asks the next deck window or exits); not ok keeps it open and stops any quit.
+#[tauri::command]
+pub fn deck_close_ready(app: AppHandle, window: tauri::WebviewWindow, ok: bool) {
+    if !ok {
+        cancel_quit();
+        return;
+    }
+    let quitting = is_quitting();
+    let _ = window.destroy();
+    if !quitting {
+        return;
+    }
+    match advance_quit() {
+        Some(next) => {
+            focus(&app, &next);
+            ask_close(&app, &next);
+        }
+        None => {
+            cancel_quit();
+            crate::storage::close_all_dbs();
+            app.exit(0);
+        }
+    }
+}
+
+/// macOS: clicking the Dock icon with no deck window open opens a new, empty one.
+#[cfg(target_os = "macos")]
+pub fn open_empty_window(app: &AppHandle) {
+    let label = format!("deck-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    if let Err(e) = create_deck_window(app, &label, None) {
+        eprintln!("[deckwindows] could not open a window: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_asks_main_first_then_the_others_by_label() {
+        let order = quit_order(vec![
+            "deck-b".into(),
+            "settings".into(),
+            "main".into(),
+            "security-main".into(),
+            "deck-a".into(),
+        ]);
+        assert_eq!(order, ["main", "deck-a", "deck-b"]);
+    }
+
+    #[test]
+    fn a_quit_walks_the_decks_and_cancel_stops_it() {
+        assert_eq!(
+            begin_quit(vec!["deck-q2".into(), "main".into(), "deck-q1".into()]).as_deref(),
+            Some("main")
+        );
+        assert!(is_quitting());
+        assert_eq!(advance_quit().as_deref(), Some("deck-q1"));
+        cancel_quit();
+        assert!(!is_quitting());
+        assert_eq!(advance_quit(), None, "a cancelled quit asks nobody else");
+        assert_eq!(begin_quit(vec!["main".into()]).as_deref(), Some("main"));
+        assert_eq!(advance_quit(), None, "after the last deck the quit is done");
+        cancel_quit();
+    }
 
     #[test]
     fn pending_files_are_per_window() {
