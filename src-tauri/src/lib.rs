@@ -412,10 +412,20 @@ fn set_window_document(
     Ok(())
 }
 
+/// The native NSToolbar is one toolbar on the main window (#36). Until each deck
+/// window has its own, only main may drive it: another deck window pushing its
+/// title into main's fields would rename main's deck when those fields are edited.
+fn owns_native_toolbar(label: &str) -> bool {
+    label == "main"
+}
+
 /// Push the current author/venue into the native toolbar's text fields (macOS +
 /// mac-toolbar feature). no-op otherwise. Called from the frontend on config change.
 #[tauri::command]
 fn set_toolbar_fields(window: tauri::WebviewWindow, title: String, author: String, venue: String) -> Result<(), String> {
+    if !owns_native_toolbar(window.label()) {
+        return Ok(());
+    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
         let _ = window.run_on_main_thread(move || {
@@ -437,18 +447,29 @@ fn webview_toolbar_forced() -> bool {
     std::env::var_os("EIGENDECK_WEBVIEW_TOOLBAR").is_some()
 }
 
-/// Whether the native macOS NSToolbar is active (macOS + mac-toolbar feature, and
-/// not runtime-suppressed). The frontend hides its duplicated HTML toolbar row
-/// when true.
+/// Whether the native macOS NSToolbar is active in this app (macOS + mac-toolbar
+/// feature, and not runtime-suppressed). Settings shows its toolbar options when
+/// true.
 #[tauri::command]
 fn native_toolbar_active() -> bool {
     cfg!(all(target_os = "macos", feature = "mac-toolbar")) && !webview_toolbar_forced()
+}
+
+/// Whether this deck window shows the native toolbar. The frontend hides its
+/// duplicated HTML toolbar row when true, so deck windows other than main keep
+/// the HTML toolbar (#36).
+#[tauri::command]
+fn native_toolbar_here(window: tauri::WebviewWindow) -> bool {
+    native_toolbar_active() && owns_native_toolbar(window.label())
 }
 
 /// Toggle the native toolbar's compact view (labels off + smaller icons).
 /// Driven by the `compactToolbar` preference. no-op off the mac-toolbar build.
 #[tauri::command]
 fn set_toolbar_compact(window: tauri::WebviewWindow, compact: bool) -> Result<(), String> {
+    if !owns_native_toolbar(window.label()) {
+        return Ok(());
+    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
         let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_compact(compact));
@@ -468,6 +489,9 @@ fn set_toolbar_jupyter(
     status: String,
     tooltip: String,
 ) -> Result<(), String> {
+    if !owns_native_toolbar(window.label()) {
+        return Ok(());
+    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
         let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_jupyter(&status, &tooltip));
@@ -483,6 +507,9 @@ fn set_toolbar_jupyter(
 /// presenting). no-op off the mac-toolbar build.
 #[tauri::command]
 fn set_toolbar_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    if !owns_native_toolbar(window.label()) {
+        return Ok(());
+    }
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
         let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_visible(visible));
@@ -1101,6 +1128,7 @@ pub fn run() {
             set_window_document,
             set_toolbar_fields,
             native_toolbar_active,
+            native_toolbar_here,
             set_toolbar_compact,
             set_toolbar_visible,
             set_toolbar_jupyter,
@@ -1510,5 +1538,20 @@ mod launch_tests {
             None
         );
         let _ = std::fs::remove_file(&deck);
+    }
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::owns_native_toolbar;
+
+    /// #36: the one native NSToolbar lives on main. Another deck window driving it
+    /// pushed its title into main's fields, and editing them renamed main's deck.
+    #[test]
+    fn only_main_drives_the_native_toolbar() {
+        assert!(owns_native_toolbar("main"));
+        assert!(!owns_native_toolbar("deck-3f2a"));
+        assert!(!owns_native_toolbar("security-main"));
+        assert!(!owns_native_toolbar("settings"));
     }
 }
