@@ -15,6 +15,18 @@ import { SlideThumbnail } from './SlideThumbnail';
 import { ASSET_TIER } from '../lib/assetCache';
 import { listenHere } from '../lib/windowLabels';
 
+/**
+ * The projector went away mid-talk (#36, MW-46): the talk started with a second
+ * display and now there is only one. A one-screen talk (screen share) never had a
+ * second display, so it never counts as lost.
+ */
+export function displayWasLost(monitorsAtStart: number, monitorsNow: number): boolean {
+  return monitorsAtStart >= 2 && monitorsNow < 2;
+}
+
+/** How often to look for the projector being unplugged, in milliseconds. */
+const DISPLAY_CHECK_MS = 1500;
+
 export function SpeakerMode() {
   const { presentation, setPresenting } = usePresentationStore();
   const [currentIndex, setCurrentIndex] = useState(
@@ -33,6 +45,29 @@ export function SpeakerMode() {
   useEffect(() => {
     availableMonitors().then((m) => setCanSwap(m.length >= 2)).catch(() => setCanSwap(false));
   }, []);
+  // When the projector is unplugged mid-talk, macOS moves the projector window
+  // (sized for that display, above the menu bar) onto this screen, where it hides
+  // everything, the speaker view included. End the talk the way End Presentation
+  // does, back in the editor on the current slide (MW-46).
+  useEffect(() => {
+    let atStart = 0;
+    let stopped = false;
+    const check = async () => {
+      try {
+        const now = (await availableMonitors()).length;
+        if (!atStart) { atStart = now; return; }
+        if (!stopped && displayWasLost(atStart, now)) {
+          stopped = true;
+          console.warn('[present] second display disconnected, ending the presentation');
+          await closePresenterWindow();
+          setPresenting(false);
+        }
+      } catch { /* not in Tauri */ }
+    };
+    void check();
+    const id = window.setInterval(() => { void check(); }, DISPLAY_CHECK_MS);
+    return () => { stopped = true; clearInterval(id); };
+  }, [setPresenting]);
   const startTime = useRef(Date.now());
   const timerRef = useRef<number | null>(null);
 
