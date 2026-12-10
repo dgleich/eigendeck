@@ -167,8 +167,7 @@ Not run, needs a person or a different setup:
 - MW-40 with the real "Close windows when quitting" setting turned off, and the
   Finder double-click from Finder itself: changing the global setting was refused
   in this session.
-- MW-45 and MW-46, and the second-display parts of MW-40, MW-41 and MW-44: the VM
-  has one display. Editing a deck while it presents needs projector mode.
+- MW-41 on the second display (one deck in full screen there).
 - MW-41: a window on a second regular desktop (Mission Control).
 - MW-52 (sleep and wake): sleeping the VM would suspend this session too.
 
@@ -187,6 +186,38 @@ Found and not fixed:
 - Don't Save keeps edits that autosave already wrote to the file, in one window or
   several. This is the existing autosave design.
 
+### A second display with BetterDisplay (2026-12-10)
+
+VirtualBuddy cannot give a macOS guest a second display (Apple's Virtualization
+framework allows one per guest). BetterDisplay 4.3.7 (the 4.x line still supports
+macOS 15; version 5 needs macOS 26) creates a virtual screen inside the guest,
+which macOS treats as a real second monitor. It is driven from the command line:
+`BetterDisplay create -type=VirtualScreen -virtualScreenName=Projector`, then
+`set -type=VirtualScreen -name=Projector -connected=on` or `=off` to plug and
+unplug it. It is installed in `~/Applications`, with the Projector screen left
+disconnected.
+
+- MW-12 with a projector: projector mode opened the slides on the second screen
+  and turned the deck's window into the speaker view. Another deck stayed fully
+  editable (two slides added), its edits never reached the projector, and Next in
+  the speaker view moved only that talk.
+- MW-44 with a projector: closing the presenting deck's window closed its
+  projector window too; nothing was left on the second screen.
+- MW-45: while a deck presents in projector mode its window is the speaker view,
+  so it cannot be edited during the talk; another deck's edits never reach it.
+- MW-46, **failed, then fixed**. Unplugging the projector mid-talk left the talk
+  running, and macOS moved the projector window, still 2560 by 1440 and above the
+  menu bar, onto the main screen, which turned entirely white. The menu bar and the
+  speaker view were hidden behind it. The speaker view now notices the display
+  going away, closes the projector window and ends the talk, back in the editor on
+  the same slide; another deck can present right after. Checked in the app.
+- MW-40 with a second display (keep-windows forced on in a throwaway build, as
+  before): a deck window moved to the projector (with Swap Displays) reopened on
+  the projector after a relaunch, and with the projector unplugged it reopened on
+  the main screen instead of off-screen.
+- Swap Displays works: it moved the slides to the main screen and the speaker view
+  to the projector.
+
 To review (David, in one batch): the wording of the error dialogs, and the
 windows they appear in. The dialogs are titled only "Error" with a body like
 "Failed to save: ..." or "Failed to open: file is not a database", and the MW-49
@@ -198,7 +229,7 @@ window, two Security windows open at the same spot, and the "not reopened"
 notice after a restore lands on whichever deck window finishes loading first
 (every window asks `take_restore_notes` on boot), not necessarily the one in front.
 
-Shared code changed in this pass: `App.tsx`, `windowLabels.ts`, `fileOps.ts`,
+Shared code changed in this pass: `App.tsx`, `windowLabels.ts`, `fileOps.ts`, `SpeakerMode.tsx`,
 `presentation.ts` and `storage.rs`. The Linux side should rerun the e2e suite.
 Testing used the debug bundle, which shares its bundle identifier with an
 installed Eigendeck, so its recent-files list now holds test decks from the
