@@ -112,10 +112,11 @@ granted, so cases that need those are marked below.
 
 Passed:
 
-- MW-13, in part. Slide > New Slide and the native toolbar act on their own
-  window's deck, the Window menu switches the front deck, and Cmd+Z undid only in
-  its own window (checked in each deck file). Cmd+S, Add Slide's shortcut and
-  Present's shortcut were not sent, since background control cannot send them.
+- MW-13. Slide > New Slide and the native toolbar act on their own window's deck,
+  and the Window menu switches the front deck. Later, with full-screen control,
+  the keyboard: Cmd+Shift+N and Cmd+Z changed only the front deck (checked in each
+  deck file), Cmd+S saved the front deck and left the other one dirty, F5
+  presented the front deck, and Cmd+` moved between the two windows.
 - MW-15. Each deck gets its own Security window titled with its deck; Settings
   opens once for the app. (Neither test deck had linked files to list.)
 - MW-17 with two dirty decks. Save saved and closed d01, Cancel on d02 stopped the
@@ -136,7 +137,9 @@ Passed:
   the four saved decks reopened at their saved positions, and none opened twice.
   With one saved file removed, the rest reopened and a message named it.
 - MW-41, in part. A deck window in full screen and another on the desktop: the
-  Window menu reaches both, switching Spaces each way.
+  Window menu reaches both, switching Spaces each way. Cmd+` cycles the deck
+  windows on the current Space but does not leave a full-screen Space, which is
+  standard macOS behaviour for every app.
 - MW-43. A seed setting (default title size) changed no open deck, and live
   settings (Compact toolbar, the toolbar's insert buttons) changed every window at
   once. The settings were put back afterwards.
@@ -152,16 +155,20 @@ Passed:
 
 Not run, needs a person or a different setup:
 
-- MW-34 (Save As onto an open deck): needs the Save panel. The refusal is in
-  `storage.rs` (`is open in another window`) with unit tests.
+- MW-34 (Save As onto an open deck): still not run. With full-screen control the
+  Save panel opened, but the computer-use tool refuses Go To Folder and the
+  panel's folder menu (they run in a system process), so the panel could only
+  reach Documents. Test decks in a Documents folder hit a macOS privacy prompt for
+  the debug bundle, which the session left unanswered: the app blocked opening the
+  folder until it was force-quit. The refusal is in `storage.rs`
+  (`is open in another window`) with unit tests.
 - MW-40 with the real "Close windows when quitting" setting turned off, and the
   Finder double-click from Finder itself: changing the global setting was refused
   in this session.
 - MW-45 and MW-46, and the second-display parts of MW-40, MW-41 and MW-44: the VM
   has one display. Editing a deck while it presents needs projector mode.
-- MW-41: Cmd+` (cycling windows) and a window on a second regular desktop (Mission Control).
+- MW-41: a window on a second regular desktop (Mission Control).
 - MW-52 (sleep and wake): sleeping the VM would suspend this session too.
-- MW-13: the keyboard shortcuts other than Cmd+Z.
 
 Found and not fixed:
 
