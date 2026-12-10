@@ -13,13 +13,26 @@ import {
 
 type FetchResult = { ok: boolean; bytes?: Uint8Array };
 
+/** The first bytes of a real font file of the URL's type. */
+function fontBytes(url: string): Uint8Array {
+  if (url.endsWith('.woff2')) return new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 1, 0, 0]); // wOF2
+  if (url.endsWith('.otf')) return new Uint8Array([0x4f, 0x54, 0x54, 0x4f, 0, 9, 0, 0x80]); // OTTO
+  return new Uint8Array([0, 1, 0, 0, 0, 0x10, 0, 0x80]); // TrueType
+}
+
+/** What the packaged Tauri app serves for a file it does not have: its own
+ *  index.html, with a success status (#218). */
+const INDEX_HTML = new TextEncoder().encode(
+  '<!doctype html>\n<html lang="en"><head><title>Tauri + React + Typescript</title></head></html>',
+);
+
 /** Install a fetch stub whose behaviour is decided per-request-URL. */
 function stubFetch(handler: (url: string) => FetchResult | never) {
   const fn = vi.fn(async (url: string) => {
     const r = handler(url);
     return {
       ok: r.ok,
-      arrayBuffer: async () => (r.bytes ?? new Uint8Array([1, 2, 3])).buffer,
+      arrayBuffer: async () => (r.bytes ?? fontBytes(url)).slice().buffer,
     } as unknown as Response;
   });
   vi.stubGlobal('fetch', fn);
@@ -91,6 +104,26 @@ describe('buildEmbeddedFontFacesCSS', () => {
       expect(l).toContain("format('opentype')");
       expect(l).toContain('data:font/otf;base64,');
     }
+  });
+
+  it('falls back to the TTF when the .woff2 request returns the app page, not a font (#218)', async () => {
+    // The packaged app has no .woff2 files and serves index.html for them.
+    stubFetch((url) => (url.endsWith('.woff2') ? { ok: true, bytes: INDEX_HTML } : { ok: true }));
+    const css = await buildEmbeddedFontFacesCSS({});
+    const out = lines(css);
+    expect(out).toHaveLength(4);
+    for (const l of out) {
+      expect(l).toContain("format('truetype')");
+      expect(l).toContain('data:font/ttf;base64,AAEAAA');
+    }
+  });
+
+  it('never embeds a page as a font: a face with no real font file is left out (#218)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stubFetch(() => ({ ok: true, bytes: INDEX_HTML }));
+    const css = await buildEmbeddedFontFacesCSS({});
+    expect(css).toBe('');
+    expect(warn).toHaveBeenCalled();
   });
 
   it('skips a face entirely when both the woff2 and the raw file are missing', async () => {
