@@ -125,6 +125,11 @@ Passed:
   brought the open window forward; no second window. Finder aliases were not
   tried, because Finder in this VM does not answer Apple Events, and Finder
   resolves an alias before it sends the open anyway.
+- MW-34 (run once Documents access was allowed). In window A, Save As onto deck
+  B's file, which window B has open, was refused after macOS's Replace prompt:
+  "beta.eigendeck" is open in another window. B's file was untouched. Save As in A
+  to a new name moved A's window to the new file, and opening A's old path then
+  gave a new window with a separate deck (an edit there changed only that file).
 - MW-37, with the fix above. A text file, a truncated deck and a corrupted deck
   each fail with their own message; the open decks are unaffected.
 - MW-38. Eleven deck windows open, the Window menu lists them all, and switching
@@ -146,6 +151,10 @@ Passed:
 - MW-44, single display. Closing a deck's window while it presents in that window
   ends the talk cleanly and frees the presenting slot: another deck can present
   next. Presenting a second deck while one presents shows the MW-12 message.
+- Slide drag and drop in the sidebar, with two deck windows open: dragging the
+  first slide below the last reordered that deck (on screen and in its file), and
+  the other window's deck was unchanged. Dragging slides between deck windows
+  belongs to cross-deck copy (#217) and was not tried.
 - MW-48. After a force quit with three edited decks, each reopened with what its
   autosave had written, and nothing crossed between decks.
 - MW-49, with the fix above.
@@ -155,13 +164,6 @@ Passed:
 
 Not run, needs a person or a different setup:
 
-- MW-34 (Save As onto an open deck): still not run. With full-screen control the
-  Save panel opened, but the computer-use tool refuses Go To Folder and the
-  panel's folder menu (they run in a system process), so the panel could only
-  reach Documents. Test decks in a Documents folder hit a macOS privacy prompt for
-  the debug bundle, which the session left unanswered: the app blocked opening the
-  folder until it was force-quit. The refusal is in `storage.rs`
-  (`is open in another window`) with unit tests.
 - MW-40 with the real "Close windows when quitting" setting turned off, and the
   Finder double-click from Finder itself: changing the global setting was refused
   in this session.
@@ -184,6 +186,17 @@ Found and not fixed:
   clean ones and any saved), like macOS document apps.
 - Don't Save keeps edits that autosave already wrote to the file, in one window or
   several. This is the existing autosave design.
+
+To review (David, in one batch): the wording of the error dialogs, and the
+windows they appear in. The dialogs are titled only "Error" with a body like
+"Failed to save: ..." or "Failed to open: file is not a database", and the MW-49
+one reads "Failed to save: Error: some changes could not be written to the file".
+Messages come from `showError` in `fileOps.ts`, the clean-close path in `App.tsx`
+and Rust strings such as the newer-format and "open in another window" refusals in
+`storage.rs`. On windows: a failed open from outside leaves an empty Welcome
+window, two Security windows open at the same spot, and the "not reopened"
+notice after a restore lands on whichever deck window finishes loading first
+(every window asks `take_restore_notes` on boot), not necessarily the one in front.
 
 Shared code changed in this pass: `App.tsx`, `windowLabels.ts`, `fileOps.ts`,
 `presentation.ts` and `storage.rs`. The Linux side should rerun the e2e suite.
