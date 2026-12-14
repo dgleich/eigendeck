@@ -62,6 +62,7 @@ import { isCopyableAsset, copyAssetElement, clearInternalClip, pasteAssetElement
 import { encodeClipHtml } from './lib/clipboardModel';
 import { linkPastedToSource } from './lib/pasteClip';
 import { eventInTextEditor } from './lib/editableTarget';
+import { menuUndo, noteKeyUndo } from './lib/undoRoute';
 import { PasteAsModal } from './components/PasteAsModal';
 import { selectAllTarget } from './lib/selectAll';
 import type { PasteRep } from './lib/pasteAs';
@@ -1212,13 +1213,16 @@ function App() {
       // Plain Cmd/Ctrl+S only — don't swallow Save As (Shift+S) or Toggle Speaker
       // Notes (Alt+S), which are handled by the native menu accelerators.
       if (e.key === 's' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); flushToSqlite().then(() => saveProject()); }
-      // Undo/redo: while editing a text box, let the BROWSER do native
-      // character-level undo/redo — people expect Cmd+Z to undo their TYPING,
-      // not jump out and undo a slide-level action. The store-level undo/redo
-      // only applies outside text editing (the text edit commits as one store
-      // step on blur, which the store undo then handles). (#55 / text undo)
-      if (!inEditable && e.key === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); undoWithNav(); }
-      if (!inEditable && ((e.key === 'z' && (e.ctrlKey || e.metaKey) && e.shiftKey) || (e.key === 'y' && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); redoWithNav(); }
+      // Undo/redo: while editing text (a text box, or a field such as the deck
+      // title), let the BROWSER do native character-level undo/redo — people
+      // expect Cmd+Z to undo their TYPING, not jump out and undo a slide-level
+      // action. The store-level undo/redo only applies outside text editing (the
+      // text edit commits as one store step on blur, which the store undo then
+      // handles). (#55 / text undo) Edit > Undo routes the same way (#228), and
+      // skips a press this handler already undid.
+      const inText = eventInTextEditor(e);
+      if (!inText && e.key === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); noteKeyUndo(); undoWithNav(); }
+      if (!inText && ((e.key === 'z' && (e.ctrlKey || e.metaKey) && e.shiftKey) || (e.key === 'y' && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); noteKeyUndo(); redoWithNav(); }
       if (inEditable && (e.ctrlKey || e.metaKey)) {
         const key = e.key.toLowerCase();
         if (key === 'b') { e.preventDefault(); document.execCommand('bold'); }
@@ -1658,6 +1662,8 @@ function App() {
         case 'import-html': importFromHtml(); break;
         case 'paste-as': void openPasteAs(); break;
         case 'select-all': selectAllAction(); break;
+        case 'undo': menuUndo('undo', { undo: undoWithNav, redo: redoWithNav }); break;
+        case 'redo': menuUndo('redo', { undo: undoWithNav, redo: redoWithNav }); break;
         case 'generate-snapshots': void runSnapshots(false); break;
         case 'refresh-snapshots': void runSnapshots(true); break;
         case 'install-llm-tools': void installLlmTools(); break;

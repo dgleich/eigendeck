@@ -950,8 +950,16 @@ fn build_app_menu(app: &tauri::AppHandle, recent_menu: Option<tauri::menu::Subme
     // field is focused. (#select-all / toolbar-input Cmd+A)
     let select_all_item = MenuItemBuilder::new("Select All").id("select-all")
         .build(app).map_err(|e| e.to_string())?;
+    // Undo and Redo are Eigendeck's own items, not the built-in ones (#228). On
+    // macOS the built-in items send AppKit's undo: to the web view, which only
+    // undoes typing, so a click never reached the deck. Ours go to the front deck
+    // window (src/lib/undoRoute.ts): the typing being edited, otherwise the deck.
+    let undo_item = MenuItemBuilder::new("Undo").id("undo").accelerator("CmdOrCtrl+Z")
+        .build(app).map_err(|e| e.to_string())?;
+    let redo_item = MenuItemBuilder::new("Redo").id("redo").accelerator("CmdOrCtrl+Shift+Z")
+        .build(app).map_err(|e| e.to_string())?;
     let edit_base = SubmenuBuilder::new(app, "Edit")
-        .undo().redo().separator().cut().copy().paste()
+        .item(&undo_item).item(&redo_item).separator().cut().copy().paste()
         .item(&paste_as_item)
         .item(&select_all_item);
     // Linux (GTK): app Preferences live at the bottom of Edit. Windows puts them in
