@@ -456,6 +456,14 @@ pub async fn open_deck(
     outcome
 }
 
+/// A deck window is gone: drop the file it was created to open, if it never took
+/// it, so a later open of that file does not "focus" a window that no longer exists.
+pub fn forget_window(label: &str) {
+    if let Some(path) = take_pending(label) {
+        FRESH.lock().unwrap().remove(&path);
+    }
+}
+
 /// Deck files New Project wrote that are on their way to a new window (#231).
 static FRESH: Lazy<Mutex<std::collections::HashSet<String>>> =
     Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
@@ -982,6 +990,17 @@ mod tests {
         assert_eq!(notes.len(), 1, "a deck window leaves them for main");
         assert_eq!(restore_notes_for("main", &mut notes), ["talk.eigendeck"]);
         assert!(notes.is_empty());
+    }
+
+    /// A deck window destroyed before it booted must not leave its file pending:
+    /// otherwise every later open of that file "focuses" a window that is gone.
+    #[test]
+    fn a_destroyed_window_leaves_no_pending_file() {
+        set_pending("deck-gone1", "/d/gone.eigendeck".into());
+        FRESH.lock().unwrap().insert("/d/gone.eigendeck".into());
+        forget_window("deck-gone1");
+        assert_eq!(take_pending("deck-gone1"), None);
+        assert!(!FRESH.lock().unwrap().contains("/d/gone.eigendeck"));
     }
 
     #[test]
