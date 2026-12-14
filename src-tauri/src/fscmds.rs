@@ -226,7 +226,15 @@ pub fn write_trust_ledger(app: AppHandle, json: String) -> Result<(), String> {
 #[derive(Default)]
 pub struct WatchState {
     next_id: u32,
-    watchers: HashMap<u32, RecommendedWatcher>,
+    /// Each watcher with the label of the deck window that asked for it.
+    watchers: HashMap<u32, (String, RecommendedWatcher)>,
+}
+
+impl WatchState {
+    /// Stop every watcher a deck window started; called when it is destroyed (#36).
+    pub fn forget_window(&mut self, label: &str) {
+        self.watchers.retain(|_, (owner, _)| owner != label);
+    }
 }
 
 #[tauri::command]
@@ -261,7 +269,7 @@ pub fn watch_path(
         .lock()
         .map_err(|e| e.to_string())?
         .watchers
-        .insert(id, watcher);
+        .insert(id, (window.label().to_string(), watcher));
     Ok(id)
 }
 
@@ -276,6 +284,25 @@ pub fn unwatch_path(state: State<Mutex<WatchState>>, id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deck window's file watchers stop when the window closes (#36): they
+    /// belong to it, and the other decks' watchers keep running.
+    #[test]
+    fn closing_a_deck_window_stops_only_its_watchers() {
+        let dir = std::env::temp_dir().join(format!("eigendeck-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let watcher = || {
+            let mut w = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
+            w.watch(&dir, RecursiveMode::NonRecursive).unwrap();
+            w
+        };
+        let mut s = WatchState::default();
+        s.watchers.insert(1, ("deck-a".into(), watcher()));
+        s.watchers.insert(2, ("deck-b".into(), watcher()));
+        s.watchers.insert(3, ("deck-a".into(), watcher()));
+        s.forget_window("deck-a");
+        assert_eq!(s.watchers.keys().copied().collect::<Vec<_>>(), [2]);
+    }
 
     /// #36: file commands accept any deck window, never Settings or a child window.
     #[test]

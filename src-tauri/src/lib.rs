@@ -1395,6 +1395,11 @@ pub fn run() {
                     // windows with it, so none is left talking to a closed deck.
                     deckwindows::forget_presenting(window.label());
                     deckwindows::forget_window(window.label());
+                    if let Some(watch) = window.app_handle().try_state::<std::sync::Mutex<fscmds::WatchState>>() {
+                        if let Ok(mut w) = watch.lock() {
+                            w.forget_window(window.label());
+                        }
+                    }
                     for child in decks::child_labels(window.label()) {
                         if let Some(w) = window.app_handle().get_webview_window(&child) {
                             let _ = w.close();
