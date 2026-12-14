@@ -167,8 +167,6 @@ Not run, needs a person or a different setup:
 - MW-40 with the real "Close windows when quitting" setting turned off, and the
   Finder double-click from Finder itself: changing the global setting was refused
   in this session.
-- MW-41 on the second display (one deck in full screen there).
-- MW-41: a window on a second regular desktop (Mission Control).
 - MW-52 (sleep and wake): sleeping the VM would suspend this session too.
 
 Found and not fixed:
@@ -217,6 +215,36 @@ disconnected.
   the main screen instead of off-screen.
 - Swap Displays works: it moved the slides to the main screen and the speaker view
   to the projector.
+- MW-41 with a deck in full screen on the projector and another on the main
+  screen (2026-12-13): the Window menu brings each forward from either screen, and
+  Cmd+` moves between them, since each screen shows its own Space. Leaving full
+  screen put the deck back on the projector at its earlier frame.
+- MW-41, opening a deck, **failed, then fixed** (0e163b7). With the full-screen
+  deck in front, a deck opened from outside first focused that deck, switching
+  Spaces, and then opened beside it with its frame: a window the size of the whole
+  projector, inside the full-screen Space, covering the deck there. For
+  comparison, TextEdit and Maps open the new document as a tab of the full-screen
+  window (macOS's default "Prefer tabs: in full screen"). David decided against
+  tabs: opening a deck must never switch Spaces. A deck from outside now goes to a
+  deck window only on the screen under the pointer, on the Space it shows, and not
+  in full screen; otherwise a new window opens centred on that screen at a normal
+  size. From the menu of a full-screen deck it goes to the other screen. Checked:
+  pointer on the main screen (new deck on its desktop), pointer on the projector
+  (normal size in the Space shown there), and Open Recent from the full-screen
+  deck (main screen, stepped clear of the window already centred there).
+- MW-41 with a second desktop on the main screen, added and removed through
+  Mission Control's accessibility actions: the Window menu reaches a deck on the
+  other desktop and switches to it, each way. Cmd+` cycles the deck windows on the
+  Spaces shown now (this desktop and the projector), which is normal macOS
+  behaviour. A deck opened from outside opens on the desktop the user is on, in
+  both directions, without switching.
+
+Notes for the next pass: a rebuilt debug bundle asks again for Desktop folder
+access and loses its computer-use grant, so test decks now live in
+`~/eigendeck-test-decks`, which needs no permission. While a stale shared-folder
+cache shows `src/lib/fonts.ts` padded with NUL bytes, build and run the gates
+from a `git archive` copy of HEAD outside the share, with a real copy of
+`node_modules` (Vite refuses files reached through a symlink out of the project).
 
 To review (David, in one batch): the wording of the error dialogs, and the
 windows they appear in. The dialogs are titled only "Error" with a body like
