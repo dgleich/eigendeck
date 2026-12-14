@@ -664,11 +664,22 @@ fn persist_pending_project_id(deck: &DeckKey, conn: &Connection) -> SqlResult<()
 #[tauri::command]
 pub fn db_open(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
     crate::fscmds::require_deck_window(&window)?;
-    let deck = crate::decks::deck_of(&window)?;
-    // One window per deck file, locked against other copies of Eigendeck (#36).
-    crate::decks::register_open(&deck, std::path::Path::new(&path)).map_err(|e| e.to_string())?;
-    open_db(&deck, &path).map_err(|e| {
-        crate::decks::unregister_open(&deck);
+    open_registered(&crate::decks::deck_of(&window)?, &path)
+}
+
+/// Open a deck file for a deck window: one window per deck file, locked against
+/// other copies of Eigendeck (#36). A failed open leaves the window's current deck
+/// as it was, still open, so it keeps its registration and lock too.
+fn open_registered(deck: &DeckKey, path: &str) -> Result<(), String> {
+    let previous = crate::decks::open_deck_path(deck);
+    crate::decks::register_open(deck, std::path::Path::new(path)).map_err(|e| e.to_string())?;
+    open_db(deck, path).map_err(|e| {
+        crate::decks::unregister_open(deck);
+        if let Some(prev) = &previous {
+            if let Err(again) = crate::decks::register_open(deck, prev) {
+                eprintln!("[storage] could not re-register {}: {again}", prev.display());
+            }
+        }
         e.to_string()
     })
 }
@@ -3609,6 +3620,29 @@ mod tests {
         assert!(check_not_open_elsewhere(&owner, p).is_ok(), "a deck may save over its own file");
         close_db(&owner).unwrap();
         assert!(check_not_open_elsewhere(&other, p).is_ok(), "once closed, the file is free");
+    }
+
+    /// A deck window whose next open fails keeps its current deck: still open,
+    /// still registered and locked (Dec 9 review). Before, the failure dropped the
+    /// registration, so a second window could open the same deck.
+    #[test]
+    fn a_failed_open_keeps_the_deck_already_open() {
+        let dir = std::env::temp_dir().join(format!("eigendeck-failopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let deck = DeckKey("deck-failopen".into());
+        let first = dir.join("first.eigendeck");
+        open_memory_db(&deck).unwrap();
+        save_to_file(&deck, first.to_str().unwrap()).unwrap();
+        close_db(&deck).unwrap();
+        open_registered(&deck, first.to_str().unwrap()).unwrap();
+
+        let broken = dir.join("broken.eigendeck");
+        std::fs::write(&broken, b"not a database").unwrap();
+        assert!(open_registered(&deck, broken.to_str().unwrap()).is_err());
+        assert_eq!(crate::decks::open_deck_for(&first), Some(deck.clone()), "the first deck stays registered");
+        assert!(db_load_presentation_in(&deck).is_ok(), "and open");
+        close_db(&deck).unwrap();
     }
 
     /// #231: New Project from a window that shows a deck writes the new deck file
