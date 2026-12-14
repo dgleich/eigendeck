@@ -693,6 +693,28 @@ pub fn db_check_save_target(window: tauri::WebviewWindow, path: String) -> Resul
     check_not_open_elsewhere(&crate::decks::deck_of(&window)?, &path)
 }
 
+/// Write a new deck file from presentation JSON without touching any open deck
+/// (#231). New Project from a window that shows a deck uses this, then opens the
+/// file in a new window. The deck is built in a throwaway in-memory database and
+/// saved atomically. A file that any deck window has open is refused, including
+/// the caller's own, since writing over it would replace that deck's database.
+pub fn create_deck_file(path: &str, json: String) -> Result<(), String> {
+    if let Some(d) = crate::decks::open_deck_for(std::path::Path::new(path)) {
+        return Err(format!("That file is open in a window (\"{}\").", d.0));
+    }
+    let scratch = DeckKey(format!("new-file-{}", uuid::Uuid::new_v4().simple()));
+    open_memory_db(&scratch).map_err(|e| e.to_string())?;
+    let written = db_import_json_in(&scratch, json).and_then(|()| save_to_file(&scratch, path));
+    let _ = close_db(&scratch);
+    written
+}
+
+#[tauri::command]
+pub fn db_create_deck_file(window: tauri::WebviewWindow, path: String, json: String) -> Result<(), String> {
+    crate::fscmds::require_deck_window(&window)?;
+    create_deck_file(&path, json)
+}
+
 /// After writing a deck file, record it as this deck's open file again: an atomic
 /// save replaces the file, so the identity and lock must move to the new one.
 fn reregister_saved(deck: &DeckKey, path: &str) -> Result<(), String> {
@@ -3587,6 +3609,44 @@ mod tests {
         assert!(check_not_open_elsewhere(&owner, p).is_ok(), "a deck may save over its own file");
         close_db(&owner).unwrap();
         assert!(check_not_open_elsewhere(&other, p).is_ok(), "once closed, the file is free");
+    }
+
+    /// #231: New Project from a window that shows a deck writes the new deck file
+    /// without touching any open deck's database, and never over a deck that is
+    /// open, not even the caller's own.
+    #[test]
+    fn creating_a_deck_file_leaves_every_open_deck_alone() {
+        let dir = std::env::temp_dir().join(format!("eigendeck-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let deck_json = |title: &str| {
+            serde_json::json!({ "title": title, "slides": [{ "id": "s1", "elements": [] }], "config": {} })
+                .to_string()
+        };
+        let title_of = |d: &DeckKey| {
+            let v: serde_json::Value = serde_json::from_str(&db_load_presentation_in(d).unwrap()).unwrap();
+            v["title"].as_str().unwrap_or_default().to_string()
+        };
+        let owner = DeckKey("deck-create-owner".into());
+        open_memory_db(&owner).unwrap();
+        db_import_json_in(&owner, deck_json("Owner")).unwrap();
+        let owner_path = dir.join("owner.eigendeck");
+        let op = owner_path.to_str().unwrap();
+        save_to_file(&owner, op).unwrap();
+        reregister_saved(&owner, op).unwrap();
+
+        let new_path = dir.join("new.eigendeck");
+        create_deck_file(new_path.to_str().unwrap(), deck_json("Fresh")).unwrap();
+        assert_eq!(title_of(&owner), "Owner", "the open deck must be untouched");
+        let check = DeckKey("deck-create-check".into());
+        open_db(&check, new_path.to_str().unwrap()).unwrap();
+        assert_eq!(title_of(&check), "Fresh");
+        close_db(&check).unwrap();
+
+        let err = create_deck_file(op, deck_json("Clobber")).unwrap_err();
+        assert!(err.contains("open in a window"), "{err}");
+        assert_eq!(title_of(&owner), "Owner");
+        close_db(&owner).unwrap();
     }
 
     /// #36: saving replaces the deck file atomically (a new inode), so the open-deck

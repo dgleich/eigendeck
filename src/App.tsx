@@ -48,6 +48,7 @@ import {
   importFromHtml,
   importHtmlToDeck,
   openRecentProject,
+  openLaunchFile,
   syncRecentMenu,
 } from './store/fileOps';
 import { flushToSqlite, undoWithNav, redoWithNav, getDeckToken, getPasteIdentity } from './store/presentation';
@@ -838,8 +839,8 @@ function App() {
       // Windows arg or an early macOS Opened event), open it directly — this
       // sets projectPath, so the editor (not the Welcome window) renders.
       try {
-        const path = await invoke<string | null>('take_launch_file');
-        if (path) await openRecentProject(path);
+        const file = await invoke<{ path: string; fresh: boolean } | null>('take_launch_file');
+        if (file) await openLaunchFile(file);
       } catch (e) { console.error('[boot] take_launch_file failed:', e); }
       // macOS: decks saved at the last quit that could not be reopened (#36).
       try {

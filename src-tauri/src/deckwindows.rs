@@ -430,15 +430,47 @@ pub async fn open_deck(
     window: tauri::WebviewWindow,
     path: String,
     can_replace: bool,
+    fresh: Option<bool>,
 ) -> Result<OpenOutcome, String> {
     crate::fscmds::require_deck_window(&window)?;
-    route_open(&app, Some(window.label()), &path, can_replace)
+    // A deck New Project just wrote: the window that opens it treats it as an
+    // untouched new deck (#231). Only a new window needs telling.
+    let fresh = fresh.unwrap_or(false);
+    if fresh {
+        FRESH.lock().unwrap().insert(path.clone());
+    }
+    let outcome = route_open(&app, Some(window.label()), &path, can_replace);
+    if fresh && !matches!(&outcome, Ok(o) if o.action == "new") {
+        FRESH.lock().unwrap().remove(&path);
+    }
+    outcome
+}
+
+/// Deck files New Project wrote that are on their way to a new window (#231).
+static FRESH: Lazy<Mutex<std::collections::HashSet<String>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
+
+/// The file a window opens on boot, and whether it is a fresh deck from New.
+#[derive(serde::Serialize, Debug)]
+pub struct LaunchFile {
+    path: String,
+    fresh: bool,
+}
+
+fn launch_file_for(
+    pending: Option<String>,
+    fresh: &mut std::collections::HashSet<String>,
+) -> Option<LaunchFile> {
+    pending.map(|path| LaunchFile {
+        fresh: fresh.remove(&path),
+        path,
+    })
 }
 
 /// The deck file this window should open on boot, if any (cleared on read).
 #[tauri::command]
-pub fn take_launch_file(window: tauri::WebviewWindow) -> Option<String> {
-    take_pending(window.label())
+pub fn take_launch_file(window: tauri::WebviewWindow) -> Option<LaunchFile> {
+    launch_file_for(take_pending(window.label()), &mut FRESH.lock().unwrap())
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +947,20 @@ mod tests {
     fn a_finder_open_waits_for_main_only_during_launch() {
         assert_eq!(finder_open_route(false), FinderOpen::WaitForMain);
         assert_eq!(finder_open_route(true), FinderOpen::Deliver);
+    }
+
+    /// #231: a deck New Project just wrote opens in a new window as an untouched
+    /// new deck, so the next New or Open may replace it (MW-3). Only that window,
+    /// only once.
+    #[test]
+    fn a_fresh_deck_is_reported_once_to_the_window_that_opens_it() {
+        let mut fresh = std::collections::HashSet::from(["/d/new.eigendeck".to_string()]);
+        let got = launch_file_for(Some("/d/new.eigendeck".into()), &mut fresh).unwrap();
+        assert_eq!((got.path.as_str(), got.fresh), ("/d/new.eigendeck", true));
+        assert!(fresh.is_empty());
+        let again = launch_file_for(Some("/d/new.eigendeck".into()), &mut fresh).unwrap();
+        assert!(!again.fresh, "reported once");
+        assert!(launch_file_for(None, &mut fresh).is_none());
     }
 
     #[test]

@@ -1186,6 +1186,7 @@ pub fn run() {
             storage::db_save_to_file,
             storage::db_save_as_to_file,
             storage::db_check_save_target,
+            storage::db_create_deck_file,
             storage::db_get_project_id,
             storage::db_close,
             storage::db_import_json,

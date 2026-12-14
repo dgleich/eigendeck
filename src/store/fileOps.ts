@@ -168,6 +168,14 @@ function canReplaceThisWindow(): boolean {
   return !s.projectPath || (untouchedNewDeck && !s.isDirty);
 }
 
+/** Open the file this window was created for (#36). A fresh deck from New
+ *  Project counts as an untouched new deck, so the next New or Open may replace
+ *  it (MW-3, #231). */
+export async function openLaunchFile(file: { path: string; fresh: boolean }): Promise<void> {
+  await openRecentProject(file.path);
+  if (file.fresh && usePresentationStore.getState().projectPath) untouchedNewDeck = true;
+}
+
 /** Open the deck at `path` in this window (the routing decided it goes here). */
 async function openHere(path: string): Promise<void> {
   untouchedNewDeck = false;
@@ -220,12 +228,30 @@ export async function openRecentProject(path: string): Promise<void> {
 }
 
 export async function createProject(): Promise<void> {
-  const selected = await save({
+  const { pickSavePath } = await import('../lib/filePicker');
+  const selected = await pickSavePath({
     title: 'Create New Presentation',
     defaultPath: 'Untitled.eigendeck',
     filters: [{ name: 'Eigendeck', extensions: ['eigendeck'] }],
   });
   if (!selected) return;
+
+  // A window showing a deck keeps it (#231): write the new deck to its file
+  // without touching this window's database, then open it the way File > Open
+  // does, which gives it a new window marked as an untouched new deck.
+  if (!canReplaceThisWindow()) {
+    try {
+      const presentation = createSeededPresentation();
+      await invoke('db_create_deck_file', { path: selected, json: JSON.stringify(presentation) });
+      addRecentProject(selected, presentation.title);
+      await markNewDeckTrusted(presentation);
+      const outcome = await invoke('open_deck', { path: selected, canReplace: false, fresh: true });
+      if (!outcome) throw new Error('the new deck could not be opened');
+    } catch (e) {
+      await showError(`Failed to create: ${e}`);
+    }
+    return;
+  }
 
   try {
     // Refuse a file another deck window has open before closing this deck (#36).

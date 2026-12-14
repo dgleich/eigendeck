@@ -56,6 +56,35 @@ describe('file operations (SQLite only)', () => {
     });
   });
 
+  describe('createProject — which window the new deck opens in (#231)', () => {
+    const calls = () => vi.mocked(invoke).mock.calls.map((c) => c[0] as string);
+    beforeEach(() => {
+      vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+        (cmd === 'open_deck' ? { action: 'new', label: 'deck-n1' } : undefined) as never);
+    });
+
+    it('from a window showing a deck, writes the file aside and opens it in a new window', async () => {
+      usePresentationStore.setState({ projectPath: '/decks/talk', isDirty: false });
+      mockSave.mockResolvedValue('/decks/fresh.eigendeck');
+      await createProject();
+      expect(calls()).toContain('db_create_deck_file');
+      // This window's deck is never closed or replaced.
+      expect(calls()).not.toContain('db_open_memory');
+      expect(calls()).not.toContain('db_close');
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith('open_deck',
+        { path: '/decks/fresh.eigendeck', canReplace: false, fresh: true });
+      expect(usePresentationStore.getState().projectPath).toBe('/decks/talk');
+    });
+
+    it('from the Welcome window, builds the new deck in this window', async () => {
+      usePresentationStore.setState({ projectPath: null });
+      mockSave.mockResolvedValue('/decks/fresh.eigendeck');
+      await createProject();
+      expect(calls()).toContain('db_open_memory');
+      expect(calls()).not.toContain('db_create_deck_file');
+    });
+  });
+
   describe('saveProject', () => {
     it('is a no-op with no project open (no untitled-first-save dialog) (#66)', async () => {
       mockSave.mockResolvedValue(null);
