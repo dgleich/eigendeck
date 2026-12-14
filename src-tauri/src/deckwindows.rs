@@ -165,7 +165,12 @@ fn create_deck_window(
             .min_inner_size(800.0, 500.0)
             .theme(Some(tauri::Theme::Light))
             .visible(false);
-    if let Some(w) = near.and_then(|l| app.get_webview_window(l)) {
+    // A full-screen window's frame is the whole screen: a window copying it would
+    // cover the screen inside that window's full-screen Space (#36, MW-41).
+    let beside = near
+        .and_then(|l| app.get_webview_window(l))
+        .filter(|w| !w.is_fullscreen().unwrap_or(false));
+    if let Some(w) = beside {
         if let (Ok(size), Ok(pos), Ok(scale)) =
             (w.inner_size(), w.outer_position(), w.scale_factor())
         {
@@ -175,6 +180,11 @@ fn create_deck_window(
                 .inner_size(size.width, size.height)
                 .position(pos.x + 30.0, pos.y + 30.0);
         }
+    } else if frame.is_none() {
+        #[cfg(target_os = "macos")]
+        if let Some([x, y, w, h]) = new_window_spot(app, near) {
+            builder = builder.inner_size(w, h).position(x, y);
+        }
     }
     if let Some([x, y, w, h]) = frame {
         builder = builder.inner_size(w, h).position(x, y);
@@ -183,6 +193,171 @@ fn create_deck_window(
     // Every deck window has its own native toolbar on macOS (#36, MW-18).
     crate::install_native_toolbar(app, label);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Opening a deck never switches Spaces (#36, MW-41). A deck handed in from
+// outside opens where the user is working: in a deck window on the Space shown
+// on the screen under the pointer, or in a new window there. A deck opened from a
+// full-screen window goes to another screen when there is one, never into the
+// full-screen Space at full size.
+
+/// A screen's frame in logical points, top-left origin (CGDisplayBounds).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Rect {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// The screen a new window goes to: with `from` (the screen of the full-screen
+/// window it was opened from) another screen if there is one; otherwise the
+/// screen under the pointer, or the first screen.
+#[cfg(any(target_os = "macos", test))]
+fn pick_screen(screens: &[Rect], pointer: Option<(f64, f64)>, from: Option<Rect>) -> Option<Rect> {
+    if let Some(from) = from {
+        return screens
+            .iter()
+            .find(|s| **s != from)
+            .or(Some(&from))
+            .copied();
+    }
+    pointer
+        .and_then(|(x, y)| screens.iter().find(|s| s.contains(x, y)))
+        .or(screens.first())
+        .copied()
+}
+
+/// A new window's frame centred on `screen`, at most 1280 by 800 and inside it.
+#[cfg(any(target_os = "macos", test))]
+fn centred_frame(screen: Rect) -> [f64; 4] {
+    let w = 1280f64.min(screen.w - 40.0).max(800.0);
+    let h = 800f64.min(screen.h - 80.0).max(500.0);
+    [
+        screen.x + (screen.w - w) / 2.0,
+        screen.y + (screen.h - h) / 2.0,
+        w,
+        h,
+    ]
+}
+
+/// Step a new window's frame down and right by 30 points while another window's
+/// top-left corner already sits there, so two new windows never land exactly on
+/// top of each other.
+#[cfg(any(target_os = "macos", test))]
+fn clear_of(mut frame: [f64; 4], taken: &[(f64, f64)]) -> [f64; 4] {
+    for _ in 0..10 {
+        let busy = taken
+            .iter()
+            .any(|(x, y)| (x - frame[0]).abs() < 1.0 && (y - frame[1]).abs() < 1.0);
+        if !busy {
+            break;
+        }
+        frame[0] += 30.0;
+        frame[1] += 30.0;
+    }
+    frame
+}
+
+#[cfg(target_os = "macos")]
+fn screen_rect(m: &tauri::Monitor) -> Rect {
+    let s = m.scale_factor();
+    let (p, z) = (m.position(), m.size());
+    Rect {
+        x: p.x as f64 / s,
+        y: p.y as f64 / s,
+        w: z.width as f64 / s,
+        h: z.height as f64 / s,
+    }
+}
+
+/// The pointer in logical points. tao scales it by the primary screen's factor.
+#[cfg(target_os = "macos")]
+fn pointer(app: &AppHandle) -> Option<(f64, f64)> {
+    let p = app.cursor_position().ok()?;
+    let s = app.primary_monitor().ok()??.scale_factor();
+    Some((p.x / s, p.y / s))
+}
+
+/// Where a deck window goes when it does not sit beside the window it came from.
+#[cfg(target_os = "macos")]
+fn new_window_spot(app: &AppHandle, near: Option<&str>) -> Option<[f64; 4]> {
+    let screens: Vec<Rect> = app
+        .available_monitors()
+        .ok()?
+        .iter()
+        .map(screen_rect)
+        .collect();
+    let from = near
+        .and_then(|l| app.get_webview_window(l))
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .map(|m| screen_rect(&m));
+    let taken: Vec<(f64, f64)> = app
+        .webview_windows()
+        .values()
+        .filter_map(|w| {
+            let scale = w.scale_factor().ok()?;
+            let p = w.outer_position().ok()?.to_logical::<f64>(scale);
+            Some((p.x, p.y))
+        })
+        .collect();
+    pick_screen(&screens, pointer(app), from).map(|s| clear_of(centred_frame(s), &taken))
+}
+
+/// Whether a window is on the Space its screen shows now. AppKit wants this
+/// asked on the main thread.
+#[cfg(target_os = "macos")]
+fn on_shown_space(w: &tauri::WebviewWindow) -> bool {
+    let Ok(ptr) = w.ns_window() else { return true };
+    let ptr = ptr as usize;
+    let ask = move || unsafe { (*(ptr as *const objc2_app_kit::NSWindow)).isOnActiveSpace() };
+    if objc2::MainThreadMarker::new().is_some() {
+        return ask();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    if w.run_on_main_thread(move || {
+        let _ = tx.send(ask());
+    })
+    .is_err()
+    {
+        return true;
+    }
+    rx.recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap_or(true)
+}
+
+/// The deck window that should take a deck handed in from outside: the front
+/// one, or else another, that the user can see where they are working. None
+/// means a new window on that screen.
+#[cfg(target_os = "macos")]
+fn deck_where_user_is(app: &AppHandle) -> Option<String> {
+    let screens: Vec<Rect> = app
+        .available_monitors()
+        .map(|v| v.iter().map(screen_rect).collect())
+        .unwrap_or_default();
+    let here = pick_screen(&screens, pointer(app), None);
+    let usable = |label: &String| {
+        let Some(w) = app.get_webview_window(label) else {
+            return false;
+        };
+        let screen = w.current_monitor().ok().flatten().map(|m| screen_rect(&m));
+        !w.is_fullscreen().unwrap_or(false)
+            && w.is_visible().unwrap_or(false)
+            && !w.is_minimized().unwrap_or(false)
+            && (here.is_none() || screen == here)
+            && on_shown_space(&w)
+    };
+    let all = quit_order(app.webview_windows().into_keys().collect());
+    front_deck(app).into_iter().chain(all).find(|l| usable(l))
 }
 
 /// The deck window in front: the one most recently focused if it still exists,
@@ -200,7 +375,14 @@ pub fn front_deck(app: &AppHandle) -> Option<String> {
 /// A deck file handed to the running app from outside (Finder, the command line,
 /// a second launch): the deck window most recently in front decides where it
 /// opens (it may take it itself); with no deck window at all, open a new one.
+/// On macOS that window must be where the user is working; with none there, the
+/// deck opens in a new window on the screen under the pointer.
 pub fn deliver_external_open(app: &AppHandle, path: String) {
+    // macOS: only a deck window where the user is working, so focusing it never
+    // switches Spaces (#36, MW-41).
+    #[cfg(target_os = "macos")]
+    let target = deck_where_user_is(app);
+    #[cfg(not(target_os = "macos"))]
     let target = front_deck(app);
     match target {
         Some(label) => {
@@ -583,6 +765,78 @@ mod tests {
         let mut q = None;
         let first = begin_quit_in(&mut q, labels.iter().map(|l| l.to_string()).collect());
         (q, first)
+    }
+
+    const LAPTOP: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 1920.0,
+        h: 1080.0,
+    };
+    const PROJECTOR: Rect = Rect {
+        x: 1920.0,
+        y: 0.0,
+        w: 2560.0,
+        h: 1440.0,
+    };
+
+    #[test]
+    fn a_new_window_goes_to_the_screen_under_the_pointer() {
+        let screens = [LAPTOP, PROJECTOR];
+        assert_eq!(
+            pick_screen(&screens, Some((3000.0, 100.0)), None),
+            Some(PROJECTOR)
+        );
+        assert_eq!(
+            pick_screen(&screens, Some((500.0, 500.0)), None),
+            Some(LAPTOP)
+        );
+        // A pointer off every screen, or none known: the first screen.
+        assert_eq!(
+            pick_screen(&screens, Some((-50.0, 0.0)), None),
+            Some(LAPTOP)
+        );
+        assert_eq!(pick_screen(&screens, None, None), Some(LAPTOP));
+        assert_eq!(pick_screen(&[], None, None), None);
+    }
+
+    #[test]
+    fn a_window_opened_from_full_screen_goes_to_another_screen() {
+        let screens = [LAPTOP, PROJECTOR];
+        assert_eq!(
+            pick_screen(&screens, Some((3000.0, 0.0)), Some(PROJECTOR)),
+            Some(LAPTOP)
+        );
+        assert_eq!(pick_screen(&screens, None, Some(LAPTOP)), Some(PROJECTOR));
+        // One screen: it stays there, at a normal size.
+        assert_eq!(pick_screen(&[LAPTOP], None, Some(LAPTOP)), Some(LAPTOP));
+    }
+
+    #[test]
+    fn a_new_window_is_centred_at_a_normal_size() {
+        assert_eq!(centred_frame(PROJECTOR), [2560.0, 320.0, 1280.0, 800.0]);
+        // A small screen shrinks it to fit, but not below the minimum size.
+        let small = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1024.0,
+            h: 700.0,
+        };
+        assert_eq!(centred_frame(small), [20.0, 40.0, 984.0, 620.0]);
+    }
+
+    #[test]
+    fn a_new_window_steps_clear_of_one_already_there() {
+        let spot = [320.0, 140.0, 1280.0, 800.0];
+        assert_eq!(clear_of(spot, &[]), spot);
+        assert_eq!(
+            clear_of(spot, &[(320.0, 140.0)]),
+            [350.0, 170.0, 1280.0, 800.0]
+        );
+        assert_eq!(
+            clear_of(spot, &[(350.0, 170.0), (320.0, 140.0)]),
+            [380.0, 200.0, 1280.0, 800.0]
+        );
     }
 
     #[test]
