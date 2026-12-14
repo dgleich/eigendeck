@@ -25,6 +25,16 @@ vi.mock('@tauri-apps/api/event', () => ({
   emitTo: h.emitTo,
 }));
 
+// The deck window that opens the Security window: at (100, 50), 1280 by 800, at
+// scale 2 (physical pixels are twice the logical ones).
+vi.mock('@tauri-apps/api/window', () => ({
+  getCurrentWindow: () => ({
+    scaleFactor: async () => 2,
+    outerPosition: async () => ({ toLogical: (k: number) => ({ x: 200 / k, y: 100 / k }) }),
+    outerSize: async () => ({ toLogical: (k: number) => ({ width: 2560 / k, height: 1600 / k }) }),
+  }),
+}));
+
 vi.mock('../store/presentation', () => ({
   usePresentationStore: { getState: h.getState },
 }));
@@ -134,9 +144,18 @@ describe('openSecurityWindow — create new window branch', () => {
       title: TITLE,
       width: 760,
       height: 660,
+      x: 360,
+      y: 110,
       resizable: true,
       focus: true,
     });
+  });
+
+  it('opens over its own deck window, so two decks never stack their Security windows (#36)', async () => {
+    await openSecurityWindow();
+    const opts = (h.ctor.mock.calls as unknown[][])[0][1] as { x: number; y: number };
+    // Centred across the deck window (100 + (1280 - 760) / 2) and 60 below its top.
+    expect([opts.x, opts.y]).toEqual([360, 110]);
   });
 
   it('sends security:init once when the ready handshake fires', async () => {

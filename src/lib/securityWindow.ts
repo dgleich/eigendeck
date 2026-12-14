@@ -19,6 +19,24 @@ export function securityWindowTitle(deckTitle: string | undefined, projectPath: 
   return name ? `Security & linked files — ${name}` : 'Security & linked files';
 }
 
+const SECURITY_WIDTH = 760;
+
+/** Where a new Security window goes: over the deck window that opens it, centred
+ *  across it and a little below its top, so two decks' Security windows never
+ *  open on the same spot (#36). Left to the system when the frame is unknown. */
+async function spotOverOwner(): Promise<{ x?: number; y?: number }> {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const owner = getCurrentWindow();
+    const k = await owner.scaleFactor();
+    const pos = (await owner.outerPosition()).toLogical(k);
+    const size = (await owner.outerSize()).toLogical(k);
+    return { x: Math.round(pos.x + (size.width - SECURITY_WIDTH) / 2), y: Math.round(pos.y + 60) };
+  } catch {
+    return {};
+  }
+}
+
 export async function openSecurityWindow(): Promise<void> {
   const store = usePresentationStore.getState();
   const payload = { presentation: store.presentation, projectPath: store.projectPath };
@@ -56,8 +74,9 @@ export async function openSecurityWindow(): Promise<void> {
   createAppWindow(childLabel('security'), {
     url: '/security.html',
     title,
-    width: 760,
+    width: SECURITY_WIDTH,
     height: 660,
+    ...(await spotOverOwner()),
     resizable: true,
     focus: true,
   });
