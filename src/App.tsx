@@ -8,6 +8,7 @@ import { openPresenterWindow } from './lib/multiMonitor';
 import { NotesPanel } from './components/NotesPanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { WelcomeWindow } from './components/WelcomeWindow';
+import { bootWindowOnce } from './lib/windowBoot';
 import { HistoryPanel } from './components/HistoryPanel';
 import { DebugConsole } from './components/DebugConsole';
 import { LinkOverlay } from './components/LinkOverlay';
@@ -828,45 +829,51 @@ function App() {
     void invokeSafe('set_window_document', { label: ownLabel(), path: realPath, dirty: isDirty });
   }, [projectPath, isDirty]);
 
-  // Initialize: open in-memory DB, sync recent menu, restore window position
+  // Initialize: open the launch file, sync recent menu, restore window position.
+  // Runs once per window, and a second run (React StrictMode in development)
+  // waits for the first, so the launch check never ends before the deck opens and
+  // a new deck window never flashes the Welcome screen (#232).
   useEffect(() => {
-    import('@tauri-apps/api/core').then(async ({ invoke }) => {
-      // No boot-time in-memory DB (#66). Nothing edits or flushes before a
-      // project is anchored (flushToSqlite no-ops without a db path, and the
-      // editor is gated behind projectPath → the Welcome window shows), so we
-      // open a real DB only when a deck is created/opened.
-      // If launched by double-clicking / "open with" a .eigendeck (a Linux/
-      // Windows arg or an early macOS Opened event), open it directly — this
-      // sets projectPath, so the editor (not the Welcome window) renders.
-      try {
-        const file = await invoke<{ path: string; fresh: boolean } | null>('take_launch_file');
-        if (file) await openLaunchFile(file);
-      } catch (e) { console.error('[boot] take_launch_file failed:', e); }
-      // macOS: decks saved at the last quit that could not be reopened (#36).
-      try {
-        const missing = await invoke<string[]>('take_restore_notes');
-        if (missing && missing.length) {
-          const names = missing.map((n) => `"${n}"`);
-          const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-          const { message } = await import('@tauri-apps/plugin-dialog');
-          await message(`Eigendeck could not reopen ${list}, because ${names.length === 1 ? 'the file was' : 'the files were'} moved or deleted.`,
-            { title: 'Some presentations were not reopened', kind: 'warning' });
-        }
-      } catch (e) { console.error('[boot] take_restore_notes failed:', e); }
+    void bootWindowOnce(async () => {
+      syncRecentMenu();
+      void restoreBoundsAndShow();
+      await import('@tauri-apps/api/core').then(async ({ invoke }) => {
+        // No boot-time in-memory DB (#66). Nothing edits or flushes before a
+        // project is anchored (flushToSqlite no-ops without a db path, and the
+        // editor is gated behind projectPath → the Welcome window shows), so we
+        // open a real DB only when a deck is created/opened.
+        // If launched by double-clicking / "open with" a .eigendeck (a Linux/
+        // Windows arg or an early macOS Opened event), open it directly — this
+        // sets projectPath, so the editor (not the Welcome window) renders.
+        try {
+          const file = await invoke<{ path: string; fresh: boolean } | null>('take_launch_file');
+          if (file) await openLaunchFile(file);
+        } catch (e) { console.error('[boot] take_launch_file failed:', e); }
+        // macOS: decks saved at the last quit that could not be reopened (#36).
+        try {
+          const missing = await invoke<string[]>('take_restore_notes');
+          if (missing && missing.length) {
+            const names = missing.map((n) => `"${n}"`);
+            const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+            const { message } = await import('@tauri-apps/plugin-dialog');
+            await message(`Eigendeck could not reopen ${list}, because ${names.length === 1 ? 'the file was' : 'the files were'} moved or deleted.`,
+              { title: 'Some presentations were not reopened', kind: 'warning' });
+          }
+        } catch (e) { console.error('[boot] take_restore_notes failed:', e); }
+      })
+        .catch((e) => { console.error('[boot] tauri core import failed:', e); });
     })
-      .catch((e) => { console.error('[boot] tauri core import failed:', e); })
       // Only after the launch-file check resolves do we know whether to show the
-      // intro screen. Launched WITH a path → openRecentProject set projectPath
+      // intro screen. Launched WITH a path → openLaunchFile set projectPath
       // above, so the editor renders and the welcome screen never flashes.
       // Launched WITHOUT one (or on the web) → welcome screen.
       .finally(() => setLaunchChecked(true));
-    syncRecentMenu();
     // Restore saved window position/size, THEN show the window. The main window
     // is created hidden (visible:false in tauri.conf) so the user never sees it
     // at the default spot before this repositions it — that was a visible jump
     // on launch. Always show in the finally, even with no saved bounds or an
     // error, so the window can't get stuck invisible.
-    (async () => {
+    async function restoreBoundsAndShow() {
       let win: import('@tauri-apps/api/window').Window | null = null;
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
@@ -882,7 +889,7 @@ function App() {
       finally {
         try { await win?.show(); } catch { /* not in Tauri */ }
       }
-    })();
+    }
   }, []);
 
   // SQLite DB is closed from Rust via on_window_event(Destroyed) — no JS handler needed.
