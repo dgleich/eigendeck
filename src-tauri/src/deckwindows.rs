@@ -46,10 +46,20 @@ pub fn set_restore_notes(missing: Vec<String>) {
     *RESTORE_NOTES.lock().unwrap() = missing;
 }
 
+/// The names of decks that could not be reopened at launch, for main only, so
+/// the notice shows once and in main, not in whichever window loads first.
+fn restore_notes_for(label: &str, notes: &mut Vec<String>) -> Vec<String> {
+    if label == "main" {
+        std::mem::take(notes)
+    } else {
+        Vec::new()
+    }
+}
+
 /// The names of decks that could not be reopened at launch (cleared on read).
 #[tauri::command]
-pub fn take_restore_notes() -> Vec<String> {
-    std::mem::take(&mut *RESTORE_NOTES.lock().unwrap())
+pub fn take_restore_notes(window: tauri::WebviewWindow) -> Vec<String> {
+    restore_notes_for(window.label(), &mut RESTORE_NOTES.lock().unwrap())
 }
 
 pub fn note_focused(label: &str) {
@@ -961,6 +971,17 @@ mod tests {
         let again = launch_file_for(Some("/d/new.eigendeck".into()), &mut fresh).unwrap();
         assert!(!again.fresh, "reported once");
         assert!(launch_file_for(None, &mut fresh).is_none());
+    }
+
+    /// The "not reopened" notice belongs to main, not to whichever restored
+    /// window happens to load first (#36, macOS restore).
+    #[test]
+    fn only_main_receives_the_restore_notes() {
+        let mut notes = vec!["talk.eigendeck".to_string()];
+        assert!(restore_notes_for("deck-r1", &mut notes).is_empty());
+        assert_eq!(notes.len(), 1, "a deck window leaves them for main");
+        assert_eq!(restore_notes_for("main", &mut notes), ["talk.eigendeck"]);
+        assert!(notes.is_empty());
     }
 
     #[test]
