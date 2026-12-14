@@ -170,10 +170,19 @@ function canReplaceThisWindow(): boolean {
 
 /** Open the file this window was created for (#36). A fresh deck from New
  *  Project counts as an untouched new deck, so the next New or Open may replace
- *  it (MW-3, #231). */
+ *  it (MW-3, #231). A deck window whose file fails to open closes. */
 export async function openLaunchFile(file: { path: string; fresh: boolean }): Promise<void> {
   await openRecentProject(file.path);
-  if (file.fresh && usePresentationStore.getState().projectPath) untouchedNewDeck = true;
+  if (usePresentationStore.getState().projectPath) {
+    if (file.fresh) untouchedNewDeck = true;
+    return;
+  }
+  // The file did not open, and the error has been shown. A deck window made for
+  // this file has nothing else to show, so it closes rather than lingering as an
+  // empty Welcome window. Main stays: it is the Welcome window.
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  const win = getCurrentWebviewWindow();
+  if (win.label !== 'main') await win.close();
 }
 
 /** Open the deck at `path` in this window (the routing decided it goes here). */
