@@ -37,6 +37,28 @@ export {
   bareNarrowFamilyName,
 } from './fontRegistry.mjs';
 
+/** The kind of font file these bytes start with, or null when they are not a
+ *  font. The packaged app answers a request for a file it does not have with its
+ *  own index.html and a success status, so a fetch that is ok is no proof that
+ *  the font exists (#218). */
+export function fontFormatOf(bytes: Uint8Array): 'woff2' | 'woff' | 'truetype' | 'opentype' | null {
+  if (bytes.length < 4) return null;
+  const tag = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (tag === 'wOF2') return 'woff2';
+  if (tag === 'wOFF') return 'woff';
+  if (tag === 'OTTO') return 'opentype';
+  if (tag === 'true' || (bytes[0] === 0 && bytes[1] === 1 && bytes[2] === 0 && bytes[3] === 0)) return 'truetype';
+  return null;
+}
+
+/** Fetch a font file; its bytes, or null when it is missing or not a font. */
+async function fetchFont(url: string, want: ReturnType<typeof fontFormatOf>[]): Promise<Uint8Array | null> {
+  const resp = await fetch(url);
+  if (!resp.ok) return null;
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  return want.includes(fontFormatOf(bytes)) ? bytes : null;
+}
+
 /**
  * Build embedded @font-face declarations as data: URLs for all fonts used
  * by a presentation. Fetches font files via fetch() (so works in browser/
@@ -61,19 +83,23 @@ export async function buildEmbeddedFontFacesCSS(presentation: {
         // re-parsed far faster on each opaque-iframe mount (docs/perf-report.md,
         // "Demos"). Falls back to the raw TTF/OTF when no .woff2 exists (a build
         // that hasn't run tools/build_font_woff2.py).
+        // A missing file can come back as the app's own page with a success
+        // status, so each candidate is checked to be a font before it is used.
         const base = `/fonts/${pkg.id}/${filename}`;
         const woff2Url = base.replace(/\.(?:ttf|otf)$/i, '.woff2');
         let mime = 'font/woff2';
         let fmt = "format('woff2')";
-        let resp = await fetch(woff2Url);
-        if (!resp.ok) {
+        let buf = await fetchFont(woff2Url, ['woff2']);
+        if (!buf) {
           const ext = filename.split('.').pop() || 'ttf';
           mime = ext === 'otf' ? 'font/otf' : 'font/ttf';
           fmt = ext === 'otf' ? "format('opentype')" : "format('truetype')";
-          resp = await fetch(base);
-          if (!resp.ok) continue;
+          buf = await fetchFont(base, ['truetype', 'opentype']);
+          if (!buf) {
+            console.warn(`Font ${pkg.id}/${filename} is missing or not a font file; leaving it out of the export.`);
+            continue;
+          }
         }
-        const buf = new Uint8Array(await resp.arrayBuffer());
         const dataUrl = `data:${mime};base64,${bytesToBase64(buf)}`;
         const fontFamily = cssAttrs.isNarrow && narrowFamily ? narrowFamily : family;
         lines.push(
