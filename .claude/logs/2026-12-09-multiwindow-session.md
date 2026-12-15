@@ -82,3 +82,31 @@ that file then looks open in a window that is gone. File watchers keep running
 after their deck window closes. A second launch with main closed focuses nothing,
 File menu items do nothing on Linux and Windows when only Settings is open, and
 menu_action and request_quit accept any window.
+
+## After the macOS pass (2026-12-14 to 12-15)
+
+The Mac agent's commits passed the full Linux suite unchanged. David then tried the
+build and found three problems, all fixed with a test that failed first. File > New
+Project replaced the deck in its window (#231); it now writes the new file without
+touching any open deck and opens it in a new window, marked as an untouched new deck
+so the next New or Open may replace it, which David chose to keep. A new deck window
+flashed the Welcome screen in dev builds (#232), because React StrictMode ran the
+boot effect twice and the second run found no launch file; startup now runs once.
+Edit > Undo and Redo from the menu bar did nothing (#228); they are Eigendeck's own
+items now and work like other apps, undoing the typing being edited and otherwise
+the deck.
+
+The same round fixed the smaller items the Mac pass and the Dec 9 review left: a
+window whose file fails to open closes, Security windows open over their own deck,
+the restore notice goes to main, a destroyed window forgets its pending file, its
+file watchers stop, and a failed open keeps the deck already open registered. David
+also rewrote every file error dialog (open, create, save, export, import), which now
+live in src/lib/fileMessages.ts with his wording.
+
+One lesson from the run: a probe that seemed to show a startup hang came from a
+frontend build that had failed type checking, so dist kept an older frontend that
+no longer matched the Rust side. Check the build's exit code before trusting a probe.
+
+Still deferred: a second launch with main closed focuses nothing, and on Linux and
+Windows the File menu does nothing when only Settings is open. One Cmd+Z undoing
+exactly once with the new menu items needs a check on a Mac.
