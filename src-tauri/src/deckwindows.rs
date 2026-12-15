@@ -762,21 +762,30 @@ pub fn open_empty_window(app: &AppHandle) {
 // message. Closing a presenting deck window ends its talk.
 
 /// The deck window presenting right now, if any.
-static PRESENTING: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+/// The deck window presenting now, with its deck's title for the refusal message.
+static PRESENTING: Lazy<Mutex<Option<(String, String)>>> = Lazy::new(|| Mutex::new(None));
 
 /// Take the presenting slot for `deck`, unless another deck that still exists holds it.
 fn try_claim(
-    current: &mut Option<String>,
+    current: &mut Option<(String, String)>,
     deck: &str,
+    title: &str,
     still_open: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
-    match current.as_deref() {
-        Some(other) if other != deck && still_open(other) => Err(
-            "Another deck is presenting right now. Stop that talk before presenting this one."
-                .into(),
-        ),
+    match current {
+        Some((other, other_title)) if other != deck && still_open(other) => {
+            // David's wording (2026-12-14 review, E12).
+            let who = if other_title.trim().is_empty() {
+                "Another presentation".to_string()
+            } else {
+                format!("“{}”", other_title.trim())
+            };
+            Err(format!(
+                "{who} is presenting right now. You need to stop that presentation before starting this one."
+            ))
+        }
         _ => {
-            *current = Some(deck.to_string());
+            *current = Some((deck.to_string(), title.to_string()));
             Ok(())
         }
     }
@@ -784,11 +793,18 @@ fn try_claim(
 
 /// Start presenting this window's deck, if no other deck is presenting.
 #[tauri::command]
-pub fn begin_presenting(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+pub fn begin_presenting(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+) -> Result<(), String> {
     let deck = decks::deck_of(&window)?;
-    try_claim(&mut PRESENTING.lock().unwrap(), &deck.0, |l| {
-        app.get_webview_window(l).is_some()
-    })
+    try_claim(
+        &mut PRESENTING.lock().unwrap(),
+        &deck.0,
+        title.as_deref().unwrap_or_default(),
+        |l| app.get_webview_window(l).is_some(),
+    )
 }
 
 /// This window's deck stopped presenting.
@@ -802,7 +818,7 @@ pub fn end_presenting(window: tauri::WebviewWindow) {
 /// Free the presenting slot if `deck` holds it (its talk ended or its window closed).
 pub fn forget_presenting(deck: &str) {
     let mut p = PRESENTING.lock().unwrap();
-    if p.as_deref() == Some(deck) {
+    if p.as_ref().is_some_and(|(d, _)| d == deck) {
         *p = None;
     }
 }
@@ -1007,17 +1023,25 @@ mod tests {
     fn one_deck_presents_at_a_time() {
         let mut slot = None;
         let open = |_: &str| true;
-        assert!(try_claim(&mut slot, "main", open).is_ok());
+        assert!(try_claim(&mut slot, "main", "Spectral Methods", open).is_ok());
         assert!(
-            try_claim(&mut slot, "main", open).is_ok(),
+            try_claim(&mut slot, "main", "Spectral Methods", open).is_ok(),
             "claiming again is fine"
         );
-        let err = try_claim(&mut slot, "deck-b", open).unwrap_err();
-        assert!(err.contains("presenting"), "{err}");
-        assert_eq!(slot.as_deref(), Some("main"));
+        // The refusal names the deck that is presenting (David's wording, E12).
+        let err = try_claim(&mut slot, "deck-b", "Graphs", open).unwrap_err();
+        assert_eq!(
+            err,
+            "“Spectral Methods” is presenting right now. You need to stop that presentation before starting this one."
+        );
+        assert_eq!(slot.as_ref().map(|s| s.0.as_str()), Some("main"));
         // A presenting deck whose window has gone no longer holds the slot.
-        assert!(try_claim(&mut slot, "deck-b", |l| l != "main").is_ok());
-        assert_eq!(slot.as_deref(), Some("deck-b"));
+        assert!(try_claim(&mut slot, "deck-b", "Graphs", |l| l != "main").is_ok());
+        assert_eq!(slot.as_ref().map(|s| s.0.as_str()), Some("deck-b"));
+        // A deck with no title is named generically.
+        let mut untitled = Some(("main".to_string(), String::new()));
+        let err = try_claim(&mut untitled, "deck-b", "Graphs", open).unwrap_err();
+        assert!(err.starts_with("Another presentation is presenting right now."), "{err}");
     }
 
     #[test]

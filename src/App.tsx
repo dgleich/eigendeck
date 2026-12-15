@@ -76,7 +76,8 @@ async function claimPresenting(): Promise<boolean> {
   let invoke: typeof import('@tauri-apps/api/core').invoke;
   try { ({ invoke } = await import('@tauri-apps/api/core')); } catch { return true; }
   try {
-    await invoke('begin_presenting');
+    // The deck's title, so a second deck that tries to present is told which one is.
+    await invoke('begin_presenting', { title: usePresentationStore.getState().presentation.title });
     return true;
   } catch (e) {
     if (!String(e).includes('presenting')) return true; // not a refusal (no Tauri)
@@ -975,8 +976,9 @@ function App() {
                 await answerClose(false);
                 try {
                   const { message } = await import('@tauri-apps/plugin-dialog');
-                  await message(`Eigendeck could not write your latest changes to the file, so this presentation stays open. ${e}`,
-                    { title: 'Could not save', kind: 'error' });
+                  const { closeSaveFailed } = await import('./lib/fileMessages');
+                  const text = closeSaveFailed(`${usePresentationStore.getState().projectPath}.eigendeck`);
+                  await message(text.body, { title: text.title, kind: 'error' });
                 } catch { /* not in Tauri */ }
                 return;
               }

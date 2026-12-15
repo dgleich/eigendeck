@@ -6,6 +6,8 @@
  */
 
 import { save, message } from '@tauri-apps/plugin-dialog';
+import * as fileMessages from '../lib/fileMessages';
+import type { DialogText } from '../lib/fileMessages';
 import { invoke } from '@tauri-apps/api/core';
 import { Presentation } from '../types/presentation';
 import { usePresentationStore, getDeckToken, openSqliteProject, flushToSqlite, createSeededPresentation } from './presentation';
@@ -107,8 +109,8 @@ async function getNotebookAssetBytes(assetId: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>('db_get_asset_by_id', { assetId });
 }
 
-async function showError(msg: string) {
-  await message(msg, { title: 'Error', kind: 'error' });
+async function showError(text: DialogText) {
+  await message(text.body, { title: text.title, kind: 'error' });
 }
 
 // ============================================================================
@@ -199,7 +201,7 @@ export async function openDeckPath(path: string): Promise<void> {
     const { invoke } = await import('@tauri-apps/api/core');
     outcome = await invoke('open_deck', { path, canReplace: canReplaceThisWindow() });
   } catch (e) {
-    await showError(`Failed to open: ${e}`);
+    await showError(fileMessages.openFailed(path, e));
     return;
   }
   // "focused" or "new": another window has (or is opening) the deck.
@@ -207,7 +209,7 @@ export async function openDeckPath(path: string): Promise<void> {
   try {
     await openHere(path);
   } catch (e) {
-    await showError(`Failed to open: ${e}`);
+    await showError(fileMessages.openFailed(path, e));
   }
 }
 
@@ -229,7 +231,7 @@ export async function openRecentProject(path: string): Promise<void> {
   try {
     if (!(await existsNative(path))) {
       removeRecentProject(path);
-      await showError(`Can't open "${path.split('/').pop()}" — the file no longer exists. Removed it from Recent.`);
+      await showError(fileMessages.recentMissing(path));
       return;
     }
   } catch { /* exists() unavailable (non-Tauri) — fall through and let open report */ }
@@ -257,7 +259,7 @@ export async function createProject(): Promise<void> {
       const outcome = await invoke('open_deck', { path: selected, canReplace: false, fresh: true });
       if (!outcome) throw new Error('the new deck could not be opened');
     } catch (e) {
-      await showError(`Failed to create: ${e}`);
+      await showError(fileMessages.createFailed(selected, e));
     }
     return;
   }
@@ -286,7 +288,7 @@ export async function createProject(): Promise<void> {
     addRecentProject(selected as string, presentation.title);
     await markNewDeckTrusted(presentation);
   } catch (e) {
-    await showError(`Failed to create: ${e}`);
+    await showError(fileMessages.createFailed(selected as string, e));
   }
 }
 
@@ -322,7 +324,7 @@ export async function createScratchProject(): Promise<void> {
     addRecentProject(path, title);
     await markNewDeckTrusted(presentation);
   } catch (e) {
-    await showError(`Failed to create scratch deck: ${e}`);
+    await showError(fileMessages.scratchFailed(e));
   }
 }
 
@@ -354,7 +356,7 @@ export async function saveProject(): Promise<void> {
     void reconcileDeckApprovals();   // ledger hygiene: drop approvals for dropped assets
   } catch (e) {
     console.error('Save failed:', e);
-    await showError(`Failed to save: ${e}`);
+    await showError(fileMessages.saveFailed(`${store.projectPath}.eigendeck`));
   }
 }
 
@@ -478,7 +480,7 @@ export async function saveAsProject(): Promise<void> {
     addRecentProject(selected as string, store.presentation.title);
   } catch (e) {
     console.error('Save As failed:', e);
-    await showError(`Failed to save: ${e}`);
+    await showError(fileMessages.saveAsFailed(selected as string, e));
   }
 }
 
@@ -659,7 +661,7 @@ export async function exportPresentation(): Promise<void> {
     const html = await buildPresentationExportHtml(presentation);
     await writeTextFileNative(selected as string, html);
   } catch (e) {
-    await showError(`Failed to export: ${e}`);
+    await showError(fileMessages.exportFailed(store.projectPath ? `${store.projectPath}.eigendeck` : (selected as string), e));
   }
 }
 
@@ -728,11 +730,11 @@ export async function importFromHtml(): Promise<void> {
         ? ((JSON.parse(deckJson).title as string) || 'Imported Presentation')
         : ((parseEigendeckSource(htmlContent) as Presentation | null)?.title ?? null);
     } catch {
-      await showError('Failed to decode embedded presentation data.');
+      await showError(fileMessages.importDamaged(htmlFile as string));
       return;
     }
     if (title == null) {
-      await showError('This HTML file does not contain embedded Eigendeck data.');
+      await showError(fileMessages.importNoDeck(htmlFile as string));
       return;
     }
 
@@ -745,6 +747,6 @@ export async function importFromHtml(): Promise<void> {
 
     await importHtmlToDeck(htmlContent, selected as string);
   } catch (e) {
-    await showError(`Failed to import: ${e}`);
+    await showError(fileMessages.importFailed(htmlFile as string, e));
   }
 }
