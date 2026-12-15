@@ -21,7 +21,7 @@ describe('file dialog messages', () => {
 
   it('E2: a recent deck that is gone', () => {
     expect(m.recentMissing(P)).toEqual({
-      title: 'Old Presentation Not In the Same Place.',
+      title: 'Old presentation not in the same place',
       body: '“kdd.eigendeck” can’t be opened because it was moved or deleted. It has been removed from Open Recent.',
     });
   });

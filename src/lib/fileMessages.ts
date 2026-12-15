@@ -52,7 +52,7 @@ export function openFailed(path: string, err: unknown): DialogText {
 /** E2. */
 export function recentMissing(path: string): DialogText {
   return {
-    title: 'Old Presentation Not In the Same Place.',
+    title: 'Old presentation not in the same place',
     body: `${q(path)} can’t be opened because it was moved or deleted. It has been removed from Open Recent.`,
   };
 }
