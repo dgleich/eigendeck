@@ -1,5 +1,9 @@
 
 pub mod storage;
+pub mod decks;
+mod deckwindows;
+#[cfg(any(target_os = "macos", test))]
+mod restore;
 
 use tauri::menu::{AboutMetadataBuilder, CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::image::Image;
@@ -38,6 +42,8 @@ mod clip;
 mod debug;
 mod fscmds;
 mod llmtools;
+#[cfg(target_os = "macos")]
+mod mac_terminate;
 #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
 mod mac_toolbar;
 mod pasteboard;
@@ -52,13 +58,6 @@ static RECENT_PATHS: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new
 // CLI export mode: store args for the hidden webview to retrieve
 static CLI_EXPORT_ARGS: Lazy<Mutex<Option<(String, String)>>> = Lazy::new(|| Mutex::new(None));
 
-// A .eigendeck path the app was launched to open (double-click / "open
-// with"). On Linux/Windows the OS passes it as a CLI arg; on macOS it
-// arrives via RunEvent::Opened. Drained once by the frontend on boot via
-// take_launch_file; warm opens (app already running) are pushed straight to
-// the window as an "open-file" event instead.
-static PENDING_OPEN_FILE: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
-
 /// First existing `*.eigendeck` path in `args` (skips argv[0] and flags).
 /// Used to open a deck the OS handed us on double-click / "open with".
 fn first_eigendeck_path(args: &[String]) -> Option<String> {
@@ -70,16 +69,61 @@ fn first_eigendeck_path(args: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// Return (and clear) a .eigendeck path the app was launched to open, if
-/// any. The frontend calls this once on boot and opens the deck.
+/// The path behind an "Open Recent" menu item id (`recent-<index>`).
+fn recent_path(id: &str) -> Option<String> {
+    let idx: usize = id.strip_prefix("recent-")?.parse().ok()?;
+    RECENT_PATHS.lock().unwrap().get(idx).cloned()
+}
+
+/// Run a menu item (#36). Every item acts on the deck window in front (the last one
+/// focused), never on every deck window; Quit asks each deck window in turn. With
+/// no deck window open (macOS after closing the last one), a recent deck opens in a
+/// new window and anything else opens an empty one.
+fn handle_menu(app: &tauri::AppHandle, id: &str) {
+    if id == "quit" {
+        deckwindows::start_quit(app);
+        return;
+    }
+    let Some(label) = deckwindows::front_deck(app) else {
+        if let Some(path) = recent_path(id) {
+            if let Err(e) = deckwindows::route_open(app, None, &path, false) {
+                eprintln!("[menu] could not open {path}: {e}");
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        deckwindows::open_empty_window(app);
+        return;
+    };
+    // Developer Tools toggles on the front deck window. No debug_assertions gate:
+    // the `devtools` Cargo feature is enabled for all profiles (Cargo.toml), so
+    // open/close/is_devtools_open exist in release too.
+    if id == "devtools" {
+        if let Some(window) = app.get_webview_window(&label) {
+            if window.is_devtools_open() {
+                window.close_devtools();
+            } else {
+                window.open_devtools();
+            }
+        }
+        return;
+    }
+    if let Some(path) = recent_path(id) {
+        let _ = app.emit_to(label.as_str(), "menu-event-recent", path);
+        return;
+    }
+    let _ = app.emit_to(label.as_str(), "menu-event", id);
+}
+
+/// Run a menu item as if it were clicked (same handler), for the front deck window.
 #[tauri::command]
-fn take_launch_file() -> Option<String> {
-    PENDING_OPEN_FILE.lock().unwrap().take()
+fn menu_action(app: tauri::AppHandle, id: String) {
+    handle_menu(&app, &id);
 }
 
 #[tauri::command]
 fn force_quit() {
-    let _ = storage::close_db();
+    storage::close_all_dbs();
     std::process::exit(0);
 }
 
@@ -188,7 +232,7 @@ fn cli_write_and_exit(
     content: String,
     error: Option<String>,
 ) -> Result<(), String> {
-    fscmds::require_main(&window)?; // audit C-3: arbitrary-content file writer (CLI export runs in the main window)
+    fscmds::require_deck_window(&window)?; // audit C-3: arbitrary-content file writer (CLI export runs in the main window)
     if let Some(e) = error {
         eprintln!("Export failed: {}", e);
         std::process::exit(1);
@@ -242,7 +286,7 @@ fn resolve_and_read(
     path: String,
     max_bytes: Option<u64>,
 ) -> Result<ResolvedRead, String> {
-    fscmds::require_windows(&window, &["main", "presenter", "security"])?;
+    fscmds::require_deck_or_child(&window)?;
     resolve_and_read_impl(path, max_bytes)
 }
 
@@ -358,8 +402,11 @@ fn set_window_document(
             ns_win.setDocumentEdited(dirty);
             // Mirror the edited state onto the native toolbar's Save icon.
             #[cfg(feature = "mac-toolbar")]
-            crate::mac_toolbar::set_save_dirty(dirty);
+            crate::mac_toolbar::set_save_dirty(win.label(), dirty);
         });
+        // A deck opening or moving to a new file can make two open decks share a
+        // file name, so every deck window's title is worked out again (MW-4).
+        retitle_deck_windows(&app);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -370,14 +417,50 @@ fn set_window_document(
     Ok(())
 }
 
+/// macOS: title every deck window that has a file by its file name, adding the
+/// folder name when another open deck has the same file name (MW-4), so two
+/// versions of a talk can be told apart. Run when a deck opens, moves to a new
+/// file, or closes.
+#[cfg(target_os = "macos")]
+fn retitle_deck_windows(app: &tauri::AppHandle) {
+    let open = decks::open_deck_paths();
+    let paths: Vec<std::path::PathBuf> = open.iter().map(|(_, p)| p.clone()).collect();
+    for (deck, path) in &open {
+        let Some(window) = app.get_webview_window(&deck.0) else { continue };
+        let title = deckwindows::display_name(path, &paths);
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            use objc2_app_kit::NSWindow;
+            use objc2_foundation::NSString;
+            let Ok(ns_win_ptr) = win.ns_window() else { return };
+            // Safety: Tauri owns a valid NSWindow for this label's lifetime.
+            let ns_win: &NSWindow = unsafe { &*(ns_win_ptr as *const NSWindow) };
+            ns_win.setTitle(&NSString::from_str(&title));
+        });
+    }
+}
+
+/// Give a deck window its own native toolbar (#36) on the macOS mac-toolbar build,
+/// unless the HTML toolbar is forced. Called when a deck window is created.
+pub(crate) fn install_native_toolbar(app: &tauri::AppHandle, label: &str) {
+    #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
+    if !webview_toolbar_forced() {
+        let (handle, label) = (app.clone(), label.to_string());
+        let _ = app.run_on_main_thread(move || crate::mac_toolbar::install(&handle, &label));
+    }
+    #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
+    let _ = (app, label);
+}
+
 /// Push the current author/venue into the native toolbar's text fields (macOS +
 /// mac-toolbar feature). no-op otherwise. Called from the frontend on config change.
 #[tauri::command]
 fn set_toolbar_fields(window: tauri::WebviewWindow, title: String, author: String, venue: String) -> Result<(), String> {
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
+        let label = window.label().to_string();
         let _ = window.run_on_main_thread(move || {
-            crate::mac_toolbar::set_fields(&title, &author, &venue);
+            crate::mac_toolbar::set_fields(&label, &title, &author, &venue);
         });
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
@@ -395,9 +478,9 @@ fn webview_toolbar_forced() -> bool {
     std::env::var_os("EIGENDECK_WEBVIEW_TOOLBAR").is_some()
 }
 
-/// Whether the native macOS NSToolbar is active (macOS + mac-toolbar feature, and
-/// not runtime-suppressed). The frontend hides its duplicated HTML toolbar row
-/// when true.
+/// Whether the native macOS NSToolbar is active in this app (macOS + mac-toolbar
+/// feature, and not runtime-suppressed). Settings shows its toolbar options when
+/// true.
 #[tauri::command]
 fn native_toolbar_active() -> bool {
     cfg!(all(target_os = "macos", feature = "mac-toolbar")) && !webview_toolbar_forced()
@@ -409,7 +492,8 @@ fn native_toolbar_active() -> bool {
 fn set_toolbar_compact(window: tauri::WebviewWindow, compact: bool) -> Result<(), String> {
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
-        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_compact(compact));
+        let label = window.label().to_string();
+        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_compact(&label, compact));
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
     {
@@ -428,7 +512,8 @@ fn set_toolbar_jupyter(
 ) -> Result<(), String> {
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
-        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_jupyter(&status, &tooltip));
+        let label = window.label().to_string();
+        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_jupyter(&label, &status, &tooltip));
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
     {
@@ -443,7 +528,8 @@ fn set_toolbar_jupyter(
 fn set_toolbar_visible(window: tauri::WebviewWindow, visible: bool) -> Result<(), String> {
     #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
     {
-        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_visible(visible));
+        let label = window.label().to_string();
+        let _ = window.run_on_main_thread(move || crate::mac_toolbar::set_visible(&label, visible));
     }
     #[cfg(not(all(target_os = "macos", feature = "mac-toolbar")))]
     {
@@ -681,9 +767,29 @@ fn update_recent_menu(app: tauri::AppHandle, projects: Vec<serde_json::Value>) -
     let recent_menu = recent_sub.build().map_err(|e| e.to_string())?;
 
     let menu = build_app_menu(&app, Some(recent_menu))?;
-    app.set_menu(menu).map_err(|e| e.to_string())?;
+    app.set_menu(menu.clone()).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    mark_windows_menu(&menu);
 
     Ok(())
+}
+
+/// The id of the Window menu (macOS), so it can be found once the bar is installed.
+#[cfg(target_os = "macos")]
+const WINDOW_MENU_ID: &str = "window-menu";
+
+/// macOS: make the installed bar's Window menu AppKit's Windows menu, so macOS
+/// lists every open window (each deck window by its title) and raises the one
+/// chosen (MW-14). Call after every `set_menu`: muda finds the submenu through the
+/// installed main menu, and each rebuild of the bar makes a new Window menu.
+#[cfg(target_os = "macos")]
+fn mark_windows_menu(menu: &tauri::menu::Menu<tauri::Wry>) {
+    let window_menu = menu.get(WINDOW_MENU_ID).and_then(|item| item.as_submenu().cloned());
+    if let Some(window_menu) = window_menu {
+        if let Err(e) = window_menu.set_as_windows_menu_for_nsapp() {
+            eprintln!("[menu] could not set the Windows menu: {e}");
+        }
+    }
 }
 
 /// Build the complete application menu bar. Called from both setup() and update_recent_menu().
@@ -844,8 +950,16 @@ fn build_app_menu(app: &tauri::AppHandle, recent_menu: Option<tauri::menu::Subme
     // field is focused. (#select-all / toolbar-input Cmd+A)
     let select_all_item = MenuItemBuilder::new("Select All").id("select-all")
         .build(app).map_err(|e| e.to_string())?;
+    // Undo and Redo are Eigendeck's own items, not the built-in ones (#228). On
+    // macOS the built-in items send AppKit's undo: to the web view, which only
+    // undoes typing, so a click never reached the deck. Ours go to the front deck
+    // window (src/lib/undoRoute.ts): the typing being edited, otherwise the deck.
+    let undo_item = MenuItemBuilder::new("Undo").id("undo").accelerator("CmdOrCtrl+Z")
+        .build(app).map_err(|e| e.to_string())?;
+    let redo_item = MenuItemBuilder::new("Redo").id("redo").accelerator("CmdOrCtrl+Shift+Z")
+        .build(app).map_err(|e| e.to_string())?;
     let edit_base = SubmenuBuilder::new(app, "Edit")
-        .undo().redo().separator().cut().copy().paste()
+        .item(&undo_item).item(&redo_item).separator().cut().copy().paste()
         .item(&paste_as_item)
         .item(&select_all_item);
     // Linux (GTK): app Preferences live at the bottom of Edit. Windows puts them in
@@ -969,7 +1083,7 @@ fn build_app_menu(app: &tauri::AppHandle, recent_menu: Option<tauri::menu::Subme
     // Window menu (macOS ONLY) — min/max/close come from the native title bar on
     // Win/Linux. Deck Security moved to File there (see above).
     #[cfg(target_os = "macos")]
-    let window_menu = SubmenuBuilder::new(app, "Window")
+    let window_menu = SubmenuBuilder::with_id(app, WINDOW_MENU_ID, "Window")
         .item(&deck_security_item)
         .separator()
         .minimize().maximize().separator().close_window()
@@ -1066,12 +1180,21 @@ pub fn run() {
             disable_display_mirroring,
             enable_display_mirroring,
             update_recent_menu,
-            take_launch_file,
+            deckwindows::take_launch_file,
+            deckwindows::open_deck,
+            deckwindows::request_quit,
+            deckwindows::deck_close_ready,
+            deckwindows::take_restore_notes,
+            menu_action,
+            deckwindows::begin_presenting,
+            deckwindows::end_presenting,
             youtube_shim_base,
             storage::db_open,
             storage::db_open_memory,
             storage::db_save_to_file,
             storage::db_save_as_to_file,
+            storage::db_check_save_target,
+            storage::db_create_deck_file,
             storage::db_get_project_id,
             storage::db_close,
             storage::db_import_json,
@@ -1149,10 +1272,14 @@ pub fn run() {
         // would fight over the same SQLite file. We focus the window and push
         // the file as an "open-file" event for the frontend to open safely.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_focus();
-                if let Some(path) = first_eigendeck_path(&argv) {
-                    let _ = win.emit("open-file", path);
+            // A deck handed to a second launch opens through the multiwindow routing
+            // (#36): the front deck window decides where it goes.
+            match first_eigendeck_path(&argv) {
+                Some(path) => deckwindows::deliver_external_open(app, path),
+                None => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.set_focus();
+                    }
                 }
             }
         }))
@@ -1171,7 +1298,7 @@ pub fn run() {
             // when EIGENDECK_WEBVIEW_TOOLBAR=1 forces the HTML toolbar instead.
             #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
             if !webview_toolbar_forced() {
-                mac_toolbar::install(app.handle());
+                mac_toolbar::install(app.handle(), "main");
             }
 
             // Check for --export CLI mode
@@ -1200,74 +1327,101 @@ pub fn run() {
             // the frontend to open on boot (take_launch_file). macOS delivers
             // it via RunEvent::Opened instead (handled in run()).
             if let Some(path) = first_eigendeck_path(&args) {
-                *PENDING_OPEN_FILE.lock().unwrap() = Some(path);
+                deckwindows::set_pending("main", path);
+            }
+
+            // Lock files that keep a second copy of the app off an open deck (#36).
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                decks::set_lock_dir(dir.join("open-locks"));
+            }
+
+            // macOS: reopen the decks that were open at the last quit, in their
+            // window frames, when the system setting asks windows to be kept (#36).
+            #[cfg(target_os = "macos")]
+            if let Ok(dir) = app.path().app_config_dir() {
+                let launch = deckwindows::peek_pending("main");
+                let plan = restore::plan_restore(
+                    restore::load_list(&dir),
+                    restore::mac_keeps_windows(),
+                    launch.as_deref(),
+                    |p| std::path::Path::new(p).is_file(),
+                );
+                if let Some(first) = plan.main {
+                    if let (Some([x, y, w, h]), Some(win)) = (first.frame, app.get_webview_window("main")) {
+                        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+                        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                    }
+                    deckwindows::set_pending("main", first.path);
+                }
+                for deck in &plan.others {
+                    deckwindows::open_restored(app.handle(), deck);
+                }
+                deckwindows::set_restore_notes(plan.missing);
             }
 
             // Build menu bar (shared function — also used by update_recent_menu)
             let menu = build_app_menu(app.handle(), None)
                 .map_err(|e| e.to_string())?;
-            app.set_menu(menu)?;
+            app.set_menu(menu.clone())?;
+            #[cfg(target_os = "macos")]
+            mark_windows_menu(&menu);
 
-            app.on_menu_event(move |app_handle, event| {
-                let id = event.id().0.as_str();
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    // Handle quit — same as close, check for unsaved changes
-                    if id == "quit" {
-                        let _ = window.emit("check-close", ());
-                        return;
-                    }
-                    // Handle devtools toggle on Rust side. No debug_assertions
-                    // gate: the `devtools` Cargo feature is enabled for all
-                    // profiles (Cargo.toml), so open/close/is_devtools_open are
-                    // available in release too. Gating this to debug left the
-                    // "Developer Tools" View-menu item dead in packaged builds.
-                    if id == "devtools" {
-                        if window.is_devtools_open() {
-                            window.close_devtools();
-                        } else {
-                            window.open_devtools();
-                        }
-                        return;
-                    }
-                    // Handle recent project menu items
-                    if let Some(idx_str) = id.strip_prefix("recent-") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            let paths = RECENT_PATHS.lock().unwrap();
-                            if let Some(path) = paths.get(idx) {
-                                let _ = window.emit("menu-event-recent", path.as_str());
-                                return;
-                            }
-                        }
-                    }
-                    let _ = window.emit("menu-event", id);
-                }
-            });
+            app.on_menu_event(move |app_handle, event| handle_menu(app_handle, event.id().0.as_str()));
+
+            // macOS: Dock Quit, logout and shutdown run the same quit as the menu.
+            #[cfg(target_os = "macos")]
+            mac_terminate::install(app.handle());
+
+            // macOS: from here on a Finder open is delivered rather than left for main.
+            #[cfg(target_os = "macos")]
+            deckwindows::LAUNCHED.store(true, std::sync::atomic::Ordering::SeqCst);
 
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Close handling is scoped to the MAIN window. The secondary
-            // presenter window (dual-screen / test mode) must close on its own
-            // WITHOUT running the main window's unsaved-changes-then-quit flow —
-            // otherwise closing the projector window quit the whole app. It also
-            // must not close the shared DB.
-            let is_main = window.label() == "main";
+            // Each deck window closes on its own after asking about unsaved changes;
+            // a presenter or Security window closes without that, and never closes a
+            // deck's database (#36).
             match event {
+                tauri::WindowEvent::Focused(true) => deckwindows::note_focused(window.label()),
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if is_main {
-                        // Ask the frontend if there are unsaved changes.
-                        let _ = window.emit("check-close", ());
+                    if decks::is_deck_label(window.label()) {
+                        // Ask only this deck window about unsaved changes (#36); it
+                        // answers with deck_close_ready, which closes it.
                         api.prevent_close();
-                    } else {
-                        // Presenter window closing → tell the main window to
-                        // leave the dual-screen speaker view; let it close.
-                        if let Some(main) = window.app_handle().get_webview_window("main") {
-                            let _ = main.emit("presenter:closed", ());
+                        deckwindows::ask_close(window.app_handle(), window.label());
+                    } else if window.label().starts_with("presenter-") {
+                        // A presenter window closing tells only its own deck window
+                        // to leave the dual-screen speaker view (#36); let it close.
+                        if let Ok(owner) = decks::deck_of_label(window.label()) {
+                            let _ = window.app_handle().emit_to(owner.0.as_str(), "presenter:closed", ());
                         }
                     }
                 }
-                tauri::WindowEvent::Destroyed if is_main => {
-                    let _ = storage::close_db();
+                tauri::WindowEvent::Destroyed if decks::is_deck_label(window.label()) => {
+                    // A deck window going away takes its presenter and Security
+                    // windows with it, so none is left talking to a closed deck.
+                    deckwindows::forget_presenting(window.label());
+                    deckwindows::forget_window(window.label());
+                    if let Some(watch) = window.app_handle().try_state::<std::sync::Mutex<fscmds::WatchState>>() {
+                        if let Ok(mut w) = watch.lock() {
+                            w.forget_window(window.label());
+                        }
+                    }
+                    for child in decks::child_labels(window.label()) {
+                        if let Some(w) = window.app_handle().get_webview_window(&child) {
+                            let _ = w.close();
+                        }
+                    }
+                    if let Ok(deck) = decks::deck_of_label(window.label()) {
+                        let _ = storage::close_db(&deck);
+                    }
+                    // Drop the window's native toolbar and its delegate (#36).
+                    #[cfg(all(target_os = "macos", feature = "mac-toolbar"))]
+                    crate::mac_toolbar::remove(window.label());
+                    // A title that named its folder may no longer need to (MW-4).
+                    #[cfg(target_os = "macos")]
+                    retitle_deck_windows(window.app_handle());
                 }
                 _ => {}
             }
@@ -1275,6 +1429,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app_handle, _event| {
+            // macOS: closing the last deck window leaves the app running, like a Mac
+            // app; it exits only when quitting. Clicking the Dock icon with no deck
+            // window open opens a new one (#36).
+            #[cfg(target_os = "macos")]
+            match &_event {
+                tauri::RunEvent::ExitRequested { code: None, api, .. } if !deckwindows::is_quitting() => {
+                    api.prevent_exit();
+                }
+                tauri::RunEvent::Reopen { has_visible_windows: false, .. } => {
+                    let any_deck = _app_handle.webview_windows().keys().any(|l| decks::is_deck_label(l));
+                    if !any_deck {
+                        deckwindows::open_empty_window(_app_handle);
+                    }
+                }
+                _ => {}
+            }
             // macOS delivers double-click / "open with" as an Apple Event
             // surfaced here (no CLI arg; RunEvent::Opened is macOS-only).
             // Forward to the running window, or stash if the window isn't up
@@ -1288,11 +1458,12 @@ pub fn run() {
                     })
                 });
                 if let Some(path) = path {
-                    if let Some(win) = _app_handle.get_webview_window("main") {
-                        let _ = win.set_focus();
-                        let _ = win.emit("open-file", path);
-                    } else {
-                        *PENDING_OPEN_FILE.lock().unwrap() = Some(path);
+                    let launched = deckwindows::LAUNCHED.load(std::sync::atomic::Ordering::SeqCst);
+                    match deckwindows::finder_open_route(launched) {
+                        deckwindows::FinderOpen::Deliver => {
+                            deckwindows::deliver_external_open(_app_handle, path)
+                        }
+                        deckwindows::FinderOpen::WaitForMain => deckwindows::set_pending("main", path),
                     }
                 }
             }

@@ -101,6 +101,9 @@ the macOS clipboard, and pixel-perfect sign-off in the shipped WebKit. Full matr
 - `src/store/fileOps.ts` — open/save/export
 - `src/store/autoSave.ts` — debounced auto-save with backups
 - `src-tauri/src/lib.rs` — native menu, devtools
+- `src-tauri/src/decks.rs` — window labels, the per-deck key, and the open-file registry and lock (multiwindow, #36)
+- `src-tauri/src/deckwindows.rs` — deck windows: open routing, the front deck, quit order, the presenting slot, macOS restore
+- `src/lib/windowLabels.ts` — the frontend's window labels and `listenHere` (events for this window only)
 
 ## Critical rules
 

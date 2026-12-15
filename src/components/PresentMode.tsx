@@ -13,8 +13,8 @@ import { useDemoHost } from '../lib/demoMount';
 import { useScreenWakeLock } from '../lib/useWakeLock';
 import { planPresentTransition } from '../lib/presentTransition';
 import { arrowGeometry, triPoints } from '../lib/arrowGeometry.mjs';
-import { listen } from '@tauri-apps/api/event';
 import { clamp01 } from '../lib/clamp01';
+import { listenHere } from '../lib/windowLabels';
 
 const TRANSITION_MS = 300;
 
@@ -224,9 +224,9 @@ export function PresentMode({ controlledIndex, onExit, onNavigate }: {
   // #29 — the projector (audience) window is zoom-driven by the speaker view:
   // it stays chrome-free (no zoom button) and applies whatever the speaker emits
   // via `zoomPresenter`. Only the projector window receives this (emitTo targets
-  // the 'presenter' label); the single-window present never sees it.
+  // this deck's presenter-<owner> window); the single-window present never sees it.
   useEffect(() => {
-    const un = listen<{ zoom: number; fx: number; fy: number }>('presenter:zoom', (e) => {
+    const un = listenHere<{ zoom: number; fx: number; fy: number }>('presenter:zoom', (e) => {
       setZoom(e.payload.zoom);
       setFocus({ x: e.payload.fx, y: e.payload.fy });
     });

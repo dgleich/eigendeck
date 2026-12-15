@@ -9,7 +9,7 @@
 // resolution — user-chosen, not attacker-chosen. Nothing here canonicalizes or
 // gates (that's `resolve_and_read`'s job for the security-sensitive byte reads);
 // instead the write/stat/watch commands require the caller to be the MAIN editor
-// window (`require_main`) — see the caller-authorization note below.
+// window (`require_deck_window`) — see the caller-authorization note below.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -36,21 +36,30 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 // other arbitrary-path commands elsewhere in the crate (storage.rs db_open/save,
 // lib.rs cli_write_and_exit/resolve_and_read, llmtools.rs install_llm_tools).
 
-/// Refuse unless the calling window's label is in `allowed`.
-pub(crate) fn require_windows(window: &WebviewWindow, allowed: &[&str]) -> Result<(), String> {
-    if allowed.contains(&window.label()) {
+/// Is `label` a deck window (`main` or `deck-<id>`, #36)? Window-free for the tests.
+pub(crate) fn check_deck_label(label: &str) -> Result<(), String> {
+    if crate::decks::is_deck_label(label) {
         Ok(())
     } else {
-        Err(format!(
-            "command not permitted from window '{}'",
-            window.label()
-        ))
+        Err(format!("command not permitted from window '{label}'"))
     }
 }
 
-/// The common case: only the main editor window may call.
-pub(crate) fn require_main(window: &WebviewWindow) -> Result<(), String> {
-    require_windows(window, &["main"])
+/// Is `label` a deck window or one of its child windows (presenter, Security)?
+pub(crate) fn check_deck_or_child_label(label: &str) -> Result<(), String> {
+    crate::decks::deck_of_label(label)
+        .map(|_| ())
+        .map_err(|_| format!("command not permitted from window '{label}'"))
+}
+
+/// The common case: only a deck editor window may call (any of them, #36).
+pub(crate) fn require_deck_window(window: &WebviewWindow) -> Result<(), String> {
+    check_deck_label(window.label())
+}
+
+/// A deck editor window or one of its child windows may call.
+pub(crate) fn require_deck_or_child(window: &WebviewWindow) -> Result<(), String> {
+    check_deck_or_child_label(window.label())
 }
 
 // --- writes ------------------------------------------------------------------
@@ -62,7 +71,7 @@ fn write_file_impl(path: &str, data: Vec<u8>) -> Result<(), String> {
 
 #[tauri::command]
 pub fn write_file(window: WebviewWindow, path: String, data: Vec<u8>) -> Result<(), String> {
-    require_main(&window)?;
+    require_deck_window(&window)?;
     write_file_impl(&path, data)
 }
 
@@ -87,7 +96,7 @@ pub fn write_text_file(
     text: String,
     append: Option<bool>,
 ) -> Result<(), String> {
-    require_main(&window)?;
+    require_deck_window(&window)?;
     write_text_file_impl(&path, text, append)
 }
 
@@ -98,7 +107,7 @@ fn make_dir_impl(path: &str) -> Result<(), String> {
 
 #[tauri::command]
 pub fn make_dir(window: WebviewWindow, path: String) -> Result<(), String> {
-    require_main(&window)?;
+    require_deck_window(&window)?;
     make_dir_impl(&path)
 }
 
@@ -131,7 +140,7 @@ fn path_stat_impl(path: &str) -> Result<StatInfo, String> {
 
 #[tauri::command]
 pub fn path_stat(window: WebviewWindow, path: String) -> Result<StatInfo, String> {
-    require_main(&window)?;
+    require_deck_window(&window)?;
     path_stat_impl(&path)
 }
 
@@ -143,7 +152,7 @@ fn path_exists_impl(path: &str) -> bool {
 // frontend's `invoke<boolean>` still resolves to the bool on Ok.
 #[tauri::command]
 pub fn path_exists(window: WebviewWindow, path: String) -> Result<bool, String> {
-    require_main(&window)?;
+    require_deck_window(&window)?;
     Ok(path_exists_impl(&path))
 }
 
@@ -217,7 +226,15 @@ pub fn write_trust_ledger(app: AppHandle, json: String) -> Result<(), String> {
 #[derive(Default)]
 pub struct WatchState {
     next_id: u32,
-    watchers: HashMap<u32, RecommendedWatcher>,
+    /// Each watcher with the label of the deck window that asked for it.
+    watchers: HashMap<u32, (String, RecommendedWatcher)>,
+}
+
+impl WatchState {
+    /// Stop every watcher a deck window started; called when it is destroyed (#36).
+    pub fn forget_window(&mut self, label: &str) {
+        self.watchers.retain(|_, (owner, _)| owner != label);
+    }
 }
 
 #[tauri::command]
@@ -227,7 +244,7 @@ pub fn watch_path(
     state: State<Mutex<WatchState>>,
     path: String,
 ) -> Result<u32, String> {
-    require_main(&window)?;
+    require_deck_window(&window)?;
     let id = {
         let mut s = state.lock().map_err(|e| e.to_string())?;
         let id = s.next_id;
@@ -252,7 +269,7 @@ pub fn watch_path(
         .lock()
         .map_err(|e| e.to_string())?
         .watchers
-        .insert(id, watcher);
+        .insert(id, (window.label().to_string(), watcher));
     Ok(id)
 }
 
@@ -267,6 +284,46 @@ pub fn unwatch_path(state: State<Mutex<WatchState>>, id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deck window's file watchers stop when the window closes (#36): they
+    /// belong to it, and the other decks' watchers keep running.
+    #[test]
+    fn closing_a_deck_window_stops_only_its_watchers() {
+        let dir = std::env::temp_dir().join(format!("eigendeck-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let watcher = || {
+            let mut w = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).unwrap();
+            w.watch(&dir, RecursiveMode::NonRecursive).unwrap();
+            w
+        };
+        let mut s = WatchState::default();
+        s.watchers.insert(1, ("deck-a".into(), watcher()));
+        s.watchers.insert(2, ("deck-b".into(), watcher()));
+        s.watchers.insert(3, ("deck-a".into(), watcher()));
+        s.forget_window("deck-a");
+        assert_eq!(s.watchers.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+
+    /// #36: file commands accept any deck window, never Settings or a child window.
+    #[test]
+    fn deck_windows_may_call_file_commands() {
+        assert!(check_deck_label("main").is_ok());
+        assert!(check_deck_label("deck-a1").is_ok());
+        for label in ["settings", "presenter", "security", "presenter-main", "security-deck-a1", "deckx", "deck-"] {
+            assert!(check_deck_label(label).is_err(), "{label} must not call file commands");
+        }
+    }
+
+    /// #36: reading linked files is also allowed from a deck's own child windows.
+    #[test]
+    fn deck_and_child_windows_may_read() {
+        for label in ["main", "deck-a1", "presenter-main", "security-deck-a1"] {
+            assert!(check_deck_or_child_label(label).is_ok(), "{label} should be allowed");
+        }
+        for label in ["settings", "presenter", "security", "presenter-settings", "other"] {
+            assert!(check_deck_or_child_label(label).is_err(), "{label} must not read");
+        }
+    }
 
     fn tmp(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("eigendeck-fscmds-{}-{}", std::process::id(), name))

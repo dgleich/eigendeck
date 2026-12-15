@@ -1,0 +1,110 @@
+# Multiwindow: several decks open at once (#36)
+
+Status: design, for review. Branch `feat/multiwindow`. Test cases:
+`docs/macos-test-cases.md` (MW-1 to MW-55).
+
+## Goal
+
+Today opening a second presentation closes the first. This design lets several decks be
+open at once, each in its own window, the way Keynote and PowerPoint work. It serves four
+uses David named: reusing old material while building a new talk (copying slides and
+elements across, with their images and other files), working on two talks without closing
+and reopening, comparing two versions of a talk side by side, and presenting one deck while
+another stays open. Copying slides between decks with everything they need is tracked in
+its own design (see "Copying between decks").
+
+Principle: on macOS Eigendeck behaves like a Mac app (the shared menu bar, the Window menu,
+the app staying open with no windows, reopening windows after a relaunch); on Windows and
+Linux it follows their conventions.
+
+Not in scope: the same deck open in two windows; dragging slides between windows (copy and
+paste covers it; drag and drop can follow); tabs.
+
+## Architecture: one process, one window per deck
+
+Each deck window is a separate webview, so it already runs its own copy of the frontend:
+its own Zustand store, undo history, dirty tracking and autosave timer. The work is mostly
+in Rust, plus the places that assume a single window named `main`.
+
+**Storage.** The global connection (`static DB` in `storage.rs`) becomes a map from deck
+window label to that window's open connection. Every Tauri command that touches the deck
+takes the calling window as a parameter (Tauri injects it, so the frontend's `invoke` calls
+do not change) and resolves its connection through it. The same applies to the other Rust
+code that reads the deck (pdfium rendering, the clipboard, the file watcher, the trust
+ledger). The CLI keeps a single default slot, since it only ever has one deck.
+
+**Window labels and permissions.** The first window keeps the label `main`; new deck
+windows get `deck-<id>`. The capability file, which lists exact labels for security, gains
+the pattern `deck-*`. The checks that confine filesystem commands to `main`
+(`require_main` in `fscmds.rs`) become "a deck window"; the Security and Settings windows
+still cannot call them.
+
+**Child windows belong to a deck.** A presenter or Security window is opened for one deck
+window and Rust records that ownership, so its commands reach that deck's database and its
+events go to that deck window. Settings stays one window for the whole app, since
+preferences are app wide.
+
+**Opening a deck.** One Rust command handles every way of opening a file: File → Open, Open
+Recent, a Finder double-click, a drop on the Dock icon, and the single-instance plugin when
+the app is already running. If the deck is already open, its window comes to the front. If
+the current window holds an untouched new deck, the file replaces it. Otherwise a new window
+opens. "Already open" compares the file itself (device and inode, or the canonical path),
+not the path string, so a symlink, an alias or a different letter case on a
+case-insensitive disk cannot open one deck twice. Each open deck file is locked, so a second
+copy of Eigendeck cannot write to it either.
+
+**Save As** to the path of a deck that is open in another window is refused with a message.
+Save As to a new path makes this window's deck that file; the old path, opened again, is a
+separate deck in a new window.
+
+**Closing and quitting.** Closing a deck window flushes and closes that deck's database
+alone, with the unsaved-changes prompt for that deck if needed. Quitting flushes every deck
+window and asks about each deck with unsaved changes in turn; a deck that cannot save (a full
+or read-only disk) says so, keeps its window, and stops the quit until the user decides. On
+macOS closing the last window leaves the app running with no windows (Cmd+N, File → Open or
+the Dock icon start again); on Windows and Linux it quits.
+
+**Menus and toolbar.** On macOS the menu bar is shared, so menu actions and shortcuts go to
+the deck window in front. On Windows and Linux each window has its own menu bar. The native
+macOS toolbar belongs to each window. The Window menu lists the open decks by title; titles
+include the folder name when two open decks share a file name. Open Recent is shared.
+
+## Copying between decks
+
+Copying slides and elements between decks, with every file they use, is its own design:
+`docs/superpowers/specs/2026-12-08-cross-deck-copy-design.md`. It works with or without
+several windows (copy, open the other deck, paste), so it is built separately. Multiwindow
+only adds one case to it: a source deck that is open in another window is read directly.
+
+## Presenting
+
+Each deck window presents its own deck. The presenter or screen-share window belongs to the
+deck that started it: slide changes, the speaker view and Escape stay with that deck, and the
+other deck windows keep working. One presentation runs at a time; asking a second deck to
+present shows a message. Closing a deck's editor window while it presents ends the
+presentation cleanly, so no presenter window is left on the projector.
+
+## Testing
+
+Linux e2e probes (the rig drives several windows by handle) cover the cases marked "also
+Linux" in `docs/macos-test-cases.md`: two decks staying separate, opening an open deck,
+replacing an untouched new deck, Save As onto an open deck, closing and quitting with several
+decks, and presenting one deck while another stays editable. Rust unit tests cover the
+per-window connection map, window ownership, deck identity and file locks. The macOS cases
+(shared menu bar, Window menu, Dock, toolbar, relaunch, Finder) wait for the macOS test
+driver. The copy cases belong to the cross-deck copy design.
+
+## Reopening after a relaunch
+
+On macOS, Eigendeck behaves like a Mac app. Relaunching reopens every deck that was open when
+it quit, in the same window positions, unless the system setting "Close windows when quitting
+an application" (System Settings, Desktop & Dock) is on, in which case it reopens nothing. A
+deck whose file has since gone is skipped with a message. On Windows and Linux, launching
+behaves as it does today.
+
+## Outside this design
+
+What happens when an open deck's file is renamed, moved, deleted or replaced by a sync
+service, and whether Cmd+C should copy while a presentation runs, are questions for the app
+as it is today, with or without several windows. They are tracked in #216 (test cases MW-35,
+MW-36 and MW-47).

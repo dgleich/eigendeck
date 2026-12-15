@@ -3,18 +3,46 @@
 // Mirrors the presenter-window pattern (src/lib/multiMonitor.ts): create a
 // WebviewWindow pointing at security.html, wait for its `security:ready` handshake,
 // then push the current deck (presentation + projectPath) via `security:init` so the
-// window's store can build the report. Focuses the existing window if already open.
+// window's store can build the report. Each deck window has its own Security window
+// (#36), labelled for its owner and titled with the deck; opening it again focuses it.
 
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { createAppWindow } from './appWindow';
-import { listen, emitTo } from '@tauri-apps/api/event';
+import { emitTo } from '@tauri-apps/api/event';
 import { usePresentationStore } from '../store/presentation';
+import { childLabel, listenHere } from './windowLabels';
+
+/** The Security window's title: names its deck by title, else by file name. */
+export function securityWindowTitle(deckTitle: string | undefined, projectPath: string | null): string {
+  const file = projectPath?.split(/[\\/]/).pop()?.replace(/\.eigendeck$/, '');
+  const name = deckTitle?.trim() || file;
+  return name ? `Security & linked files — ${name}` : 'Security & linked files';
+}
+
+const SECURITY_WIDTH = 760;
+
+/** Where a new Security window goes: over the deck window that opens it, centred
+ *  across it and a little below its top, so two decks' Security windows never
+ *  open on the same spot (#36). Left to the system when the frame is unknown. */
+async function spotOverOwner(): Promise<{ x?: number; y?: number }> {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const owner = getCurrentWindow();
+    const k = await owner.scaleFactor();
+    const pos = (await owner.outerPosition()).toLogical(k);
+    const size = (await owner.outerSize()).toLogical(k);
+    return { x: Math.round(pos.x + (size.width - SECURITY_WIDTH) / 2), y: Math.round(pos.y + 60) };
+  } catch {
+    return {};
+  }
+}
 
 export async function openSecurityWindow(): Promise<void> {
   const store = usePresentationStore.getState();
   const payload = { presentation: store.presentation, projectPath: store.projectPath };
+  const title = securityWindowTitle(store.presentation.title, store.projectPath);
 
-  const existing = await WebviewWindow.getByLabel('security');
+  const existing = await WebviewWindow.getByLabel(childLabel('security'));
   if (existing) {
     // Raise it to the top: unminimize (if minimized) + show (if hidden) + focus.
     // These require core:window:allow-{unminimize,show,set-focus} in the capability
@@ -24,7 +52,8 @@ export async function openSecurityWindow(): Promise<void> {
     await existing.unminimize();
     await existing.show();
     await existing.setFocus();
-    await emitTo('security', 'security:init', payload);
+    await existing.setTitle(title);  // the deck may have been renamed since it opened
+    await emitTo(childLabel('security'), 'security:init', payload);
     return;
   }
 
@@ -38,15 +67,16 @@ export async function openSecurityWindow(): Promise<void> {
   // The 1500ms timer is a FALLBACK for a missed ready event only — it no-ops once
   // the handshake has already sent.
   let sent = false;
-  const sendInit = () => { if (sent) return; sent = true; void emitTo('security', 'security:init', payload).catch(() => {}); };
-  const unlisten = await listen('security:ready', () => sendInit());
+  const sendInit = () => { if (sent) return; sent = true; void emitTo(childLabel('security'), 'security:init', payload).catch(() => {}); };
+  const unlisten = await listenHere('security:ready', () => sendInit());
   setTimeout(() => { unlisten(); }, 15000);
 
-  createAppWindow('security', {
+  createAppWindow(childLabel('security'), {
     url: '/security.html',
-    title: 'Security & linked files',
-    width: 760,
+    title,
+    width: SECURITY_WIDTH,
     height: 660,
+    ...(await spotOverOwner()),
     resizable: true,
     focus: true,
   });

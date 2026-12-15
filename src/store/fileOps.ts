@@ -6,6 +6,8 @@
  */
 
 import { save, message } from '@tauri-apps/plugin-dialog';
+import * as fileMessages from '../lib/fileMessages';
+import type { DialogText } from '../lib/fileMessages';
 import { invoke } from '@tauri-apps/api/core';
 import { Presentation } from '../types/presentation';
 import { usePresentationStore, getDeckToken, openSqliteProject, flushToSqlite, createSeededPresentation } from './presentation';
@@ -107,8 +109,8 @@ async function getNotebookAssetBytes(assetId: string): Promise<ArrayBuffer> {
   return invoke<ArrayBuffer>('db_get_asset_by_id', { assetId });
 }
 
-async function showError(msg: string) {
-  await message(msg, { title: 'Error', kind: 'error' });
+async function showError(text: DialogText) {
+  await message(text.body, { title: text.title, kind: 'error' });
 }
 
 // ============================================================================
@@ -154,6 +156,63 @@ export async function syncRecentMenu(): Promise<void> {
 // Open / Create / Save
 // ============================================================================
 
+// --- Multiwindow (#36): where a deck opens ------------------------------------
+// Every open goes through openDeckPath: Rust's open_deck brings an already open
+// deck to the front, lets this window take the file when it may, or opens a new
+// deck window for it. This window may take a file when it shows no deck, or holds
+// a new deck created here this session and never edited.
+
+let untouchedNewDeck = false;
+usePresentationStore.subscribe((s) => { if (s.isDirty) untouchedNewDeck = false; });
+
+function canReplaceThisWindow(): boolean {
+  const s = usePresentationStore.getState();
+  return !s.projectPath || (untouchedNewDeck && !s.isDirty);
+}
+
+/** Open the file this window was created for (#36). A fresh deck from New
+ *  Project counts as an untouched new deck, so the next New or Open may replace
+ *  it (MW-3, #231). A deck window whose file fails to open closes. */
+export async function openLaunchFile(file: { path: string; fresh: boolean }): Promise<void> {
+  await openRecentProject(file.path);
+  if (usePresentationStore.getState().projectPath) {
+    if (file.fresh) untouchedNewDeck = true;
+    return;
+  }
+  // The file did not open, and the error has been shown. A deck window made for
+  // this file has nothing else to show, so it closes rather than lingering as an
+  // empty Welcome window. Main stays: it is the Welcome window.
+  const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+  const win = getCurrentWebviewWindow();
+  if (win.label !== 'main') await win.close();
+}
+
+/** Open the deck at `path` in this window (the routing decided it goes here). */
+async function openHere(path: string): Promise<void> {
+  untouchedNewDeck = false;
+  await openSqliteProject(path);
+  addRecentProject(path, usePresentationStore.getState().presentation.title);
+}
+
+/** Open a deck where it belongs: its existing window, this window, or a new one. */
+export async function openDeckPath(path: string): Promise<void> {
+  let outcome: { action?: 'here' | 'focused' | 'new'; label?: string } | undefined;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    outcome = await invoke('open_deck', { path, canReplace: canReplaceThisWindow() });
+  } catch (e) {
+    await showError(fileMessages.openFailed(path, e));
+    return;
+  }
+  // "focused" or "new": another window has (or is opening) the deck.
+  if ((outcome?.action ?? 'here') !== 'here') return;
+  try {
+    await openHere(path);
+  } catch (e) {
+    await showError(fileMessages.openFailed(path, e));
+  }
+}
+
 export async function openProject(): Promise<void> {
   const { open } = await import('@tauri-apps/plugin-dialog');
   const selected = await open({
@@ -161,14 +220,7 @@ export async function openProject(): Promise<void> {
     filters: [{ name: 'Eigendeck', extensions: ['eigendeck'] }],
   });
   if (!selected) return;
-
-  try {
-    await openSqliteProject(selected as string);
-    const store = usePresentationStore.getState();
-    addRecentProject(selected as string, store.presentation.title);
-  } catch (e) {
-    await showError(`Failed to open: ${e}`);
-  }
+  await openDeckPath(selected as string);
 }
 
 export async function openRecentProject(path: string): Promise<void> {
@@ -179,28 +231,42 @@ export async function openRecentProject(path: string): Promise<void> {
   try {
     if (!(await existsNative(path))) {
       removeRecentProject(path);
-      await showError(`Can't open "${path.split('/').pop()}" — the file no longer exists. Removed it from Recent.`);
+      await showError(fileMessages.recentMissing(path));
       return;
     }
   } catch { /* exists() unavailable (non-Tauri) — fall through and let open report */ }
-  try {
-    await openSqliteProject(path);
-    const store = usePresentationStore.getState();
-    addRecentProject(path, store.presentation.title);
-  } catch (e) {
-    await showError(`Failed to open: ${e}`);
-  }
+  await openDeckPath(path);
 }
 
 export async function createProject(): Promise<void> {
-  const selected = await save({
+  const { pickSavePath } = await import('../lib/filePicker');
+  const selected = await pickSavePath({
     title: 'Create New Presentation',
     defaultPath: 'Untitled.eigendeck',
     filters: [{ name: 'Eigendeck', extensions: ['eigendeck'] }],
   });
   if (!selected) return;
 
+  // A window showing a deck keeps it (#231): write the new deck to its file
+  // without touching this window's database, then open it the way File > Open
+  // does, which gives it a new window marked as an untouched new deck.
+  if (!canReplaceThisWindow()) {
+    try {
+      const presentation = createSeededPresentation();
+      await invoke('db_create_deck_file', { path: selected, json: JSON.stringify(presentation) });
+      addRecentProject(selected, presentation.title);
+      await markNewDeckTrusted(presentation);
+      const outcome = await invoke('open_deck', { path: selected, canReplace: false, fresh: true });
+      if (!outcome) throw new Error('the new deck could not be opened');
+    } catch (e) {
+      await showError(fileMessages.createFailed(selected, e));
+    }
+    return;
+  }
+
   try {
+    // Refuse a file another deck window has open before closing this deck (#36).
+    await invoke('db_check_save_target', { path: selected });
     // Close previous project cleanly before creating new one
     const { closeSqliteProject } = await import('./presentation');
     await closeSqliteProject();
@@ -218,10 +284,11 @@ export async function createProject(): Promise<void> {
     await openSqliteProject(selected as string);
     const store = usePresentationStore.getState();
     store.markClean();
+    untouchedNewDeck = true;
     addRecentProject(selected as string, presentation.title);
     await markNewDeckTrusted(presentation);
   } catch (e) {
-    await showError(`Failed to create: ${e}`);
+    await showError(fileMessages.createFailed(selected as string, e));
   }
 }
 
@@ -253,10 +320,11 @@ export async function createScratchProject(): Promise<void> {
     await invoke('db_save_to_file', { path });
     await openSqliteProject(path);
     usePresentationStore.getState().markClean();
+    untouchedNewDeck = true;
     addRecentProject(path, title);
     await markNewDeckTrusted(presentation);
   } catch (e) {
-    await showError(`Failed to create scratch deck: ${e}`);
+    await showError(fileMessages.scratchFailed(e));
   }
 }
 
@@ -270,7 +338,9 @@ export async function saveProject(): Promise<void> {
   if (!store.projectPath) return;
 
   try {
-    await flushToSqlite();
+    // A write that failed (a full or read-only disk) leaves the edits pending: the
+    // deck must stay dirty, or a quit would close it and lose them (MW-49).
+    if (!(await flushToSqlite())) throw new Error('some changes could not be written to the file');
     // Durability (#190): flushToSqlite writes to the WAL; checkpoint so an explicit
     // Save folds everything (edits AND watched-asset reloads, which don't self-
     // checkpoint) into the MAIN .eigendeck file — the bytes a cloud sync propagates.
@@ -286,7 +356,7 @@ export async function saveProject(): Promise<void> {
     void reconcileDeckApprovals();   // ledger hygiene: drop approvals for dropped assets
   } catch (e) {
     console.error('Save failed:', e);
-    await showError(`Failed to save: ${e}`);
+    await showError(fileMessages.saveFailed(`${store.projectPath}.eigendeck`));
   }
 }
 
@@ -390,6 +460,8 @@ export async function saveAsProject(): Promise<void> {
   if (!selected) return;
 
   try {
+    // Refuse a file another deck window has open before changing anything (#36).
+    await invoke('db_check_save_target', { path: selected });
     // Self-heal in case boot-time db_open_memory hasn't completed
     // yet — no-op if a DB is already open.
     await invoke('db_open_memory');
@@ -408,7 +480,7 @@ export async function saveAsProject(): Promise<void> {
     addRecentProject(selected as string, store.presentation.title);
   } catch (e) {
     console.error('Save As failed:', e);
-    await showError(`Failed to save: ${e}`);
+    await showError(fileMessages.saveAsFailed(selected as string, e));
   }
 }
 
@@ -589,7 +661,7 @@ export async function exportPresentation(): Promise<void> {
     const html = await buildPresentationExportHtml(presentation);
     await writeTextFileNative(selected as string, html);
   } catch (e) {
-    await showError(`Failed to export: ${e}`);
+    await showError(fileMessages.exportFailed(store.projectPath ? `${store.projectPath}.eigendeck` : (selected as string), e));
   }
 }
 
@@ -658,11 +730,11 @@ export async function importFromHtml(): Promise<void> {
         ? ((JSON.parse(deckJson).title as string) || 'Imported Presentation')
         : ((parseEigendeckSource(htmlContent) as Presentation | null)?.title ?? null);
     } catch {
-      await showError('Failed to decode embedded presentation data.');
+      await showError(fileMessages.importDamaged(htmlFile as string));
       return;
     }
     if (title == null) {
-      await showError('This HTML file does not contain embedded Eigendeck data.');
+      await showError(fileMessages.importNoDeck(htmlFile as string));
       return;
     }
 
@@ -675,6 +747,6 @@ export async function importFromHtml(): Promise<void> {
 
     await importHtmlToDeck(htmlContent, selected as string);
   } catch (e) {
-    await showError(`Failed to import: ${e}`);
+    await showError(fileMessages.importFailed(htmlFile as string, e));
   }
 }

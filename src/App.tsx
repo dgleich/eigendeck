@@ -1,5 +1,4 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { Toolbar } from './components/Toolbar';
 import { SlideSidebar } from './components/SlideSidebar';
 import { SlideEditor } from './components/SlideEditor';
@@ -9,6 +8,7 @@ import { openPresenterWindow } from './lib/multiMonitor';
 import { NotesPanel } from './components/NotesPanel';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { WelcomeWindow } from './components/WelcomeWindow';
+import { bootWindowOnce } from './lib/windowBoot';
 import { HistoryPanel } from './components/HistoryPanel';
 import { DebugConsole } from './components/DebugConsole';
 import { LinkOverlay } from './components/LinkOverlay';
@@ -49,6 +49,7 @@ import {
   importFromHtml,
   importHtmlToDeck,
   openRecentProject,
+  openLaunchFile,
   syncRecentMenu,
 } from './store/fileOps';
 import { flushToSqlite, undoWithNav, redoWithNav, getDeckToken, getPasteIdentity } from './store/presentation';
@@ -61,11 +62,39 @@ import { isCopyableAsset, copyAssetElement, clearInternalClip, pasteAssetElement
 import { encodeClipHtml } from './lib/clipboardModel';
 import { linkPastedToSource } from './lib/pasteClip';
 import { eventInTextEditor } from './lib/editableTarget';
+import { menuUndo, noteKeyUndo } from './lib/undoRoute';
 import { PasteAsModal } from './components/PasteAsModal';
 import { selectAllTarget } from './lib/selectAll';
 import type { PasteRep } from './lib/pasteAs';
 import { buildEmbeddedFontFacesCSS } from './lib/fonts';
 import { getMissingAssets } from './lib/missingAssets';
+import { childLabel, keepsSavedBounds, listenHere, ownLabel } from './lib/windowLabels';
+
+/** Claim the app's one presenting slot for this deck (#36): false, with a message,
+ *  when another deck is presenting. Outside Tauri (tests) there is no slot. */
+async function claimPresenting(): Promise<boolean> {
+  let invoke: typeof import('@tauri-apps/api/core').invoke;
+  try { ({ invoke } = await import('@tauri-apps/api/core')); } catch { return true; }
+  try {
+    // The deck's title, so a second deck that tries to present is told which one is.
+    await invoke('begin_presenting', { title: usePresentationStore.getState().presentation.title });
+    return true;
+  } catch (e) {
+    if (!String(e).includes('presenting')) return true; // not a refusal (no Tauri)
+    const { showToast } = await import('./lib/toasts');
+    showToast({ message: String(e), kind: 'warning' });
+    return false;
+  }
+}
+
+/** Answer Rust's check-close for this deck window (#36): yes closes it (and, while
+ *  quitting, moves on to the next deck window); no keeps it open and stops a quit. */
+async function answerClose(ok: boolean): Promise<void> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('deck_close_ready', { ok });
+  } catch (e) { console.error('[close] deck_close_ready failed:', e); }
+}
 
 // Wire built-in element types into the sync/link lifecycle registry once, at
 // module load — before any free/merge action can fire.
@@ -97,6 +126,9 @@ if (
     flush: flushToSqlite,
     save: saveProject,   // flush + atomic save-in-place to the open file
     openSettings: () => openSettingsWindow(),  // opens the independent Settings window (E2E)
+    // Open Recent (dialog-free): stands in for clicking a recent-file menu item, so
+    // E2E can drive the real open routing (#36: own window, focus, replace).
+    openRecent: (path: string) => openRecentProject(path),
     // Interactive-HTML export builder (dialog-free) — lets E2E verify the real
     // invoke-backed export pipeline (notebook/preview/asset reads) end to end
     // without a native save dialog.
@@ -455,6 +487,16 @@ function App() {
   // screen-share whose projector window died without emitting presenter:closed leaves
   // it stuck true, and the NEXT plain present renders the SpeakerMode to the audience.
   useEffect(() => { if (!isPresenting) setMultiMonitorPresenting(false); }, [isPresenting]);
+  // One talk at a time (#36): entering present mode by any route claims the app's
+  // presenting slot, and backs out with a message if another deck holds it; leaving
+  // present mode frees it.
+  useEffect(() => {
+    if (isPresenting) {
+      void claimPresenting().then((ok) => { if (!ok) usePresentationStore.getState().setPresenting(false); });
+    } else {
+      void invokeSafe('end_presenting');
+    }
+  }, [isPresenting]);
   // False until the boot-time launch-file check resolves. Gates the welcome
   // screen so a file-launch (double-click / open-with) goes straight to the
   // editor without flashing the intro screen first (see the init effect).
@@ -786,42 +828,59 @@ function App() {
   // drag fails with "document could not be found".
   useEffect(() => {
     const realPath = projectPath ? `${projectPath}.eigendeck` : null;
-    void invokeSafe('set_window_document', { label: 'main', path: realPath, dirty: isDirty });
+    void invokeSafe('set_window_document', { label: ownLabel(), path: realPath, dirty: isDirty });
   }, [projectPath, isDirty]);
 
-  // Initialize: open in-memory DB, sync recent menu, restore window position
+  // Initialize: open the launch file, sync recent menu, restore window position.
+  // Runs once per window, and a second run (React StrictMode in development)
+  // waits for the first, so the launch check never ends before the deck opens and
+  // a new deck window never flashes the Welcome screen (#232).
   useEffect(() => {
-    import('@tauri-apps/api/core').then(async ({ invoke }) => {
-      // No boot-time in-memory DB (#66). Nothing edits or flushes before a
-      // project is anchored (flushToSqlite no-ops without a db path, and the
-      // editor is gated behind projectPath → the Welcome window shows), so we
-      // open a real DB only when a deck is created/opened.
-      // If launched by double-clicking / "open with" a .eigendeck (a Linux/
-      // Windows arg or an early macOS Opened event), open it directly — this
-      // sets projectPath, so the editor (not the Welcome window) renders.
-      try {
-        const path = await invoke<string | null>('take_launch_file');
-        if (path) await openRecentProject(path);
-      } catch (e) { console.error('[boot] take_launch_file failed:', e); }
+    void bootWindowOnce(async () => {
+      syncRecentMenu();
+      void restoreBoundsAndShow();
+      await import('@tauri-apps/api/core').then(async ({ invoke }) => {
+        // No boot-time in-memory DB (#66). Nothing edits or flushes before a
+        // project is anchored (flushToSqlite no-ops without a db path, and the
+        // editor is gated behind projectPath → the Welcome window shows), so we
+        // open a real DB only when a deck is created/opened.
+        // If launched by double-clicking / "open with" a .eigendeck (a Linux/
+        // Windows arg or an early macOS Opened event), open it directly — this
+        // sets projectPath, so the editor (not the Welcome window) renders.
+        try {
+          const file = await invoke<{ path: string; fresh: boolean } | null>('take_launch_file');
+          if (file) await openLaunchFile(file);
+        } catch (e) { console.error('[boot] take_launch_file failed:', e); }
+        // macOS: decks saved at the last quit that could not be reopened (#36).
+        try {
+          const missing = await invoke<string[]>('take_restore_notes');
+          if (missing && missing.length) {
+            const names = missing.map((n) => `"${n}"`);
+            const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+            const { message } = await import('@tauri-apps/plugin-dialog');
+            await message(`Eigendeck could not reopen ${list}, because ${names.length === 1 ? 'the file was' : 'the files were'} moved or deleted.`,
+              { title: 'Some presentations were not reopened', kind: 'warning' });
+          }
+        } catch (e) { console.error('[boot] take_restore_notes failed:', e); }
+      })
+        .catch((e) => { console.error('[boot] tauri core import failed:', e); });
     })
-      .catch((e) => { console.error('[boot] tauri core import failed:', e); })
       // Only after the launch-file check resolves do we know whether to show the
-      // intro screen. Launched WITH a path → openRecentProject set projectPath
+      // intro screen. Launched WITH a path → openLaunchFile set projectPath
       // above, so the editor renders and the welcome screen never flashes.
       // Launched WITHOUT one (or on the web) → welcome screen.
       .finally(() => setLaunchChecked(true));
-    syncRecentMenu();
     // Restore saved window position/size, THEN show the window. The main window
     // is created hidden (visible:false in tauri.conf) so the user never sees it
     // at the default spot before this repositions it — that was a visible jump
     // on launch. Always show in the finally, even with no saved bounds or an
     // error, so the window can't get stuck invisible.
-    (async () => {
+    async function restoreBoundsAndShow() {
       let win: import('@tauri-apps/api/window').Window | null = null;
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         win = getCurrentWindow();
-        const saved = localStorage.getItem('eigendeck-window-bounds');
+        const saved = keepsSavedBounds(ownLabel()) ? localStorage.getItem('eigendeck-window-bounds') : null;
         if (saved) {
           const { x, y, width, height } = JSON.parse(saved);
           const { LogicalPosition, LogicalSize } = await import('@tauri-apps/api/dpi');
@@ -832,7 +891,7 @@ function App() {
       finally {
         try { await win?.show(); } catch { /* not in Tauri */ }
       }
-    })();
+    }
   }, []);
 
   // SQLite DB is closed from Rust via on_window_event(Destroyed) — no JS handler needed.
@@ -843,6 +902,8 @@ function App() {
   // Save window position/size on move/resize (debounced)
   useEffect(() => {
     let saveTimer: ReturnType<typeof setTimeout> | null = null;
+    // Only main remembers its frame; see keepsSavedBounds (#36).
+    if (!keepsSavedBounds(ownLabel())) return;
     const saveWindowBounds = async () => {
       try {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
@@ -881,8 +942,10 @@ function App() {
     let unlisten: (() => void) | null = null;
     (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
-        unlisten = await listen('check-close', async () => {
+        // Rust asks only this deck window (#36); the answer goes back through
+        // deck_close_ready, which closes this window and, while quitting, asks the
+        // next deck window. Cancel or a failed save answers no and stops a quit.
+        unlisten = await listenHere('check-close', async () => {
           if (closingRef.current) return;
           // Cmd+Q fires both the "quit" menu event AND a window
           // CloseRequested — both emit check-close. Drop duplicates while
@@ -898,14 +961,28 @@ function App() {
               // dirty branches flush via the save path (flushToSqlite); discard
               // deliberately does not.
               closingRef.current = true;
-              await flushAllOverlays();
-              // Drain any queued writes too: an autosave still inside its debounce
-              // window can leave rows queued even when isDirty is false, and
-              // force_quit's DB close only checkpoints the WAL — it doesn't run
-              // this flush. Without it those edits are lost on a "clean" quit.
-              await flushToSqlite();
-              const { invoke } = await import('@tauri-apps/api/core');
-              await invoke('force_quit');
+              try {
+                await flushAllOverlays();
+                // Drain any queued writes too: an autosave still inside its debounce
+                // window can leave rows queued even when isDirty is false, and
+                // closing the deck's database only checkpoints the WAL — it doesn't run
+                // this flush. Without it those edits are lost on a "clean" quit.
+                if (!(await flushToSqlite())) throw new Error('some changes could not be written to the file');
+              } catch (e) {
+                // A write that failed must not close the deck, and the window must
+                // stay closable: answer no, which also stops a quit.
+                console.error('[close] flush before closing failed:', e);
+                closingRef.current = false;
+                await answerClose(false);
+                try {
+                  const { message } = await import('@tauri-apps/plugin-dialog');
+                  const { closeSaveFailed } = await import('./lib/fileMessages');
+                  const text = closeSaveFailed(`${usePresentationStore.getState().projectPath}.eigendeck`);
+                  await message(text.body, { title: text.title, kind: 'error' });
+                } catch { /* not in Tauri */ }
+                return;
+              }
+              await answerClose(true);
               return;
             }
             const title = state.presentation.title || 'Untitled';
@@ -917,7 +994,7 @@ function App() {
               const result = await invoke<string>('show_unsaved_dialog', { title, hasFile });
               if (result === 'save') { handleUnsavedSave(); return; }
               if (result === 'discard') { handleUnsavedDiscard(); return; }
-              if (result === 'cancel') return;
+              if (result === 'cancel') { await answerClose(false); return; }
               // 'fallback' — fall through to in-app modal below.
             } catch (e) {
               console.warn('Native unsaved dialog failed, using modal:', e);
@@ -939,34 +1016,36 @@ function App() {
     try {
       await flushToSqlite();
       await saveProject();           // prompts for path if untitled
-      // After save the store is clean; re-emit so we go through the quit path
+      // Saved: this deck may close. Still dirty (the Save As prompt was cancelled,
+      // or the save failed): keep it open and stop any quit.
       if (!usePresentationStore.getState().isDirty) {
         closingRef.current = true;
-        const { invoke } = await import('@tauri-apps/api/core');
-        await invoke('force_quit');
+        await answerClose(true);
+      } else {
+        await answerClose(false);
       }
-      // If still dirty (user cancelled the Save As prompt), do nothing —
-      // user is back in the editor; let them try again.
     } catch (e) {
       console.error('Save before quit failed:', e);
+      await answerClose(false);
     }
   }, []);
 
   const handleUnsavedDiscard = useCallback(async () => {
     setUnsavedDialog(null);
     closingRef.current = true;
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('force_quit');
+    await answerClose(true);
   }, []);
 
   const handleUnsavedCancel = useCallback(() => {
     setUnsavedDialog(null);
+    void answerClose(false);
   }, []);
 
   // Start presenting — try projector mode (multi-monitor) first when enabled,
   // fall back to single window. The "Present will try projector mode" pref gates
   // whether we even look for a second display.
   const startPresenting = useCallback(async () => {
+    if (!(await claimPresenting())) return;
     const state = usePresentationStore.getState();
     if (getPreference('tryProjectorMode')) {
       try {
@@ -998,6 +1077,7 @@ function App() {
   // without taking over the whole display) and shows the speaker view in the main
   // window. `skipWindow` (used by e2e) shows only the speaker view, no projector.
   const startScreenSharePresenting = useCallback(async (skipWindow = false) => {
+    if (!(await claimPresenting())) return;
     const state = usePresentationStore.getState();
     if (!skipWindow) {
       try {
@@ -1023,8 +1103,9 @@ function App() {
     // "Add Slide" click then fired addSlide TWICE (two slides). Now a cleanup that
     // beats the resolve marks it cancelled, and the late resolve unlistens itself.
     let cancelled = false;
-    void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<{ id: string }>('toolbar:action', ({ payload }) => {
+    // Heard on this window only (#36): toolbar actions belong to this deck.
+    void Promise.resolve().then(() =>
+      listenHere<{ id: string }>('toolbar:action', ({ payload }) => {
         const store = usePresentationStore.getState();
         // Jupyter status icon → open Settings (Jupyter servers). Not a standard
         // insert/present action, so handle it before dispatchToolbarAction.
@@ -1086,8 +1167,8 @@ function App() {
   // Receive edits made IN the toolbar fields:
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(({ listen }) =>
-      listen<{ id: string; value: string }>('toolbar:field', ({ payload }) => {
+    void Promise.resolve().then(() =>
+      listenHere<{ id: string; value: string }>('toolbar:field', ({ payload }) => {
         const s = usePresentationStore.getState();
         // Apply only on a real change: with sendsActionOnEndEditing the native field
         // now fires on focus-loss too, so tabbing/clicking through an unchanged field
@@ -1134,13 +1215,16 @@ function App() {
       // Plain Cmd/Ctrl+S only — don't swallow Save As (Shift+S) or Toggle Speaker
       // Notes (Alt+S), which are handled by the native menu accelerators.
       if (e.key === 's' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); flushToSqlite().then(() => saveProject()); }
-      // Undo/redo: while editing a text box, let the BROWSER do native
-      // character-level undo/redo — people expect Cmd+Z to undo their TYPING,
-      // not jump out and undo a slide-level action. The store-level undo/redo
-      // only applies outside text editing (the text edit commits as one store
-      // step on blur, which the store undo then handles). (#55 / text undo)
-      if (!inEditable && e.key === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); undoWithNav(); }
-      if (!inEditable && ((e.key === 'z' && (e.ctrlKey || e.metaKey) && e.shiftKey) || (e.key === 'y' && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); redoWithNav(); }
+      // Undo/redo: while editing text (a text box, or a field such as the deck
+      // title), let the BROWSER do native character-level undo/redo — people
+      // expect Cmd+Z to undo their TYPING, not jump out and undo a slide-level
+      // action. The store-level undo/redo only applies outside text editing (the
+      // text edit commits as one store step on blur, which the store undo then
+      // handles). (#55 / text undo) Edit > Undo routes the same way (#228), and
+      // skips a press this handler already undid.
+      const inText = eventInTextEditor(e);
+      if (!inText && e.key === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey) { e.preventDefault(); noteKeyUndo(); undoWithNav(); }
+      if (!inText && ((e.key === 'z' && (e.ctrlKey || e.metaKey) && e.shiftKey) || (e.key === 'y' && (e.ctrlKey || e.metaKey)))) { e.preventDefault(); noteKeyUndo(); redoWithNav(); }
       if (inEditable && (e.ctrlKey || e.metaKey)) {
         const key = e.key.toLowerCase();
         if (key === 'b') { e.preventDefault(); document.execCommand('bold'); }
@@ -1417,8 +1501,8 @@ function App() {
     let unlisten: (() => void) | null = null;
     (async () => {
       try {
-        const { listen: tauriListen } = await import('@tauri-apps/api/event');
-        unlisten = await tauriListen('presenter:closed', () => {
+        // Only this deck window's own presenter sends this (#36).
+        unlisten = await listenHere('presenter:closed', () => {
           setMultiMonitorPresenting(false);
           usePresentationStore.getState().setPresenting(false);
         });
@@ -1456,10 +1540,12 @@ function App() {
         // re-sends the updated deck so the window rebuilds. One channel, one action switch.
         const reinit = async () => {
           const st = usePresentationStore.getState();
-          await emitTo('security', 'security:init', { presentation: st.presentation, projectPath: st.projectPath });
+          await emitTo(childLabel('security'), 'security:init', { presentation: st.presentation, projectPath: st.projectPath });
           await tauriEmit('eigendeck:security-changed'); // sidebar re-checks trust/watch
         };
-        unlistenReq = await tauriListen<{ action: string }>('eigendeck:security-request', async (e) => {
+        // Only this deck window's own Security window sends here (#36), so listen on
+        // this window, not app-wide, or another deck's request would act on this one.
+        unlistenReq = await listenHere<{ action: string }>('eigendeck:security-request', async (e) => {
           try {
             switch (e.payload?.action) {
               case 'trust': {  // "Trust this deck": mint token + createTrustedDeck, persist, reinit
@@ -1559,7 +1645,8 @@ function App() {
 
   // Native menu events
   useEffect(() => {
-    const unlisten = listen<string>('menu-event', (event) => {
+    // Rust sends menu items to the deck window in front only (#36).
+    const unlisten = listenHere<string>('menu-event', (event) => {
       // Native "Insert" menu items (always available, ignore toolbar
       // visibility) — route through the shared insert dispatcher.
       if (event.payload.startsWith('insert-')) {
@@ -1577,6 +1664,8 @@ function App() {
         case 'import-html': importFromHtml(); break;
         case 'paste-as': void openPasteAs(); break;
         case 'select-all': selectAllAction(); break;
+        case 'undo': menuUndo('undo', { undo: undoWithNav, redo: redoWithNav }); break;
+        case 'redo': menuUndo('redo', { undo: undoWithNav, redo: redoWithNav }); break;
         case 'generate-snapshots': void runSnapshots(false); break;
         case 'refresh-snapshots': void runSnapshots(true); break;
         case 'install-llm-tools': void installLlmTools(); break;
@@ -1684,13 +1773,15 @@ function App() {
         })(); break;
       }
     });
-    const unlistenRecent = listen<string>('menu-event-recent', (event) => {
+    const unlistenRecent = listenHere<string>('menu-event-recent', (event) => {
       openRecentProject(event.payload);
     });
     // Warm open: app already running and the OS handed us a file — single
     // instance (Linux/Win) or RunEvent::Opened (macOS) pushes it here.
     // Routes through the same safe teardown as Open Recent.
-    const unlistenOpenFile = listen<string>('open-file', (event) => {
+    // A deck handed to the app from outside, sent to this deck window only (#36);
+    // openRecentProject routes it (this window, its open window, or a new one).
+    const unlistenOpenFile = listenHere<string>('open-file', (event) => {
       openRecentProject(event.payload);
     });
     return () => {

@@ -5,7 +5,8 @@
 
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { type UnlistenFn } from '@tauri-apps/api/event';
+import { listenHere } from '../lib/windowLabels';
 import { runBatchExportHtml } from './batchExportHtml';
 import { runBatchRoundtrip } from './batchRoundtrip';
 import { runBatchCacheAudit } from './batchCacheAudit';
@@ -22,7 +23,7 @@ export function DebugMenu(): null {
   useEffect(() => {
     if (!enabled) return;
     let unlisten: UnlistenFn | undefined;
-    listen<string>('menu-event', (event) => {
+    listenHere<string>('menu-event', (event) => {
       const id = event.payload;
       if (!id.startsWith('debug-')) return;
       switch (id) {

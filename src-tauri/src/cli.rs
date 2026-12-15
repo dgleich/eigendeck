@@ -12,6 +12,11 @@ use std::process;
 // Use the library's storage module
 use eigendeck_lib::storage;
 
+/// The CLI's single deck: every storage call works on it.
+fn cli_deck() -> storage::DeckKey {
+    storage::DeckKey::cli()
+}
+
 // Global flag for JSON output
 use std::sync::atomic::{AtomicBool, Ordering};
 static JSON_OUTPUT: AtomicBool = AtomicBool::new(false);
@@ -67,7 +72,7 @@ fn main() {
     // create a blank deck). Skip the open-existing step for import; it manages
     // its own DB. All other verbs require the file to be there.
     if verb != "import" {
-        if let Err(e) = storage::open_db(db_path) {
+        if let Err(e) = storage::open_db(&cli_deck(), db_path) {
             eprintln!("Error opening {}: {}", db_path, e);
             process::exit(1);
         }
@@ -101,7 +106,7 @@ fn main() {
     };
 
     // Close DB cleanly
-    let _ = storage::close_db();
+    let _ = storage::close_db(&cli_deck());
 
     if let Err(e) = result {
         eprintln!("Error: {}", e);
@@ -165,7 +170,7 @@ fn strip_html(html: &str) -> String {
 // ============================================================================
 
 fn cmd_info() -> Result<(), String> {
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
 
     if is_json() {
@@ -204,7 +209,7 @@ fn cmd_info() -> Result<(), String> {
 
 fn cmd_list(args: &[String]) -> Result<(), String> {
     let what = args.first().map(|s| s.as_str()).unwrap_or("slides");
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
     let slides = p.get("slides").and_then(|v| v.as_array()).ok_or("No slides")?;
 
@@ -263,7 +268,7 @@ fn cmd_list(args: &[String]) -> Result<(), String> {
 
 fn cmd_show(args: &[String]) -> Result<(), String> {
     let what = args.first().map(|s| s.as_str()).ok_or("Usage: show <slide|element> <id>")?;
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
 
     match what {
@@ -295,7 +300,7 @@ fn cmd_show(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_outline() -> Result<(), String> {
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
     let slides = p.get("slides").and_then(|v| v.as_array()).ok_or("No slides")?;
 
@@ -348,7 +353,7 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
     let query = args.join(" ");
     if query.is_empty() { return Err("Usage: search <query>".to_string()); }
     let query_lower = query.to_lowercase();
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
     let slides = p.get("slides").and_then(|v| v.as_array()).ok_or("No slides")?;
 
@@ -391,7 +396,7 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_validate() -> Result<(), String> {
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
     let slides = p.get("slides").and_then(|v| v.as_array()).ok_or("No slides")?;
 
@@ -427,7 +432,7 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
         .and_then(|a| a.split('=').nth(1)?.parse().ok())
         .unwrap_or(50);
 
-    let json_str = storage::db_get_history(limit)?;
+    let json_str = storage::db_get_history_in(&cli_deck(), limit)?;
     if is_json() {
         println!("{}", json_str);
         return Ok(());
@@ -456,7 +461,7 @@ fn cmd_history(args: &[String]) -> Result<(), String> {
 
 fn cmd_get_text(args: &[String]) -> Result<(), String> {
     let id_prefix = args.first().ok_or("Usage: get-text <element_id>")?;
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
 
     for s in p.get("slides").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
@@ -477,7 +482,7 @@ fn cmd_set_text(args: &[String]) -> Result<(), String> {
     let text = args[1..].join(" ");
 
     // Find the element and update it
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
 
     for s in p.get("slides").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
@@ -490,7 +495,7 @@ fn cmd_set_text(args: &[String]) -> Result<(), String> {
                 }
                 let link_id = el.get("linkId").and_then(|v| v.as_str()).map(|s| s.to_string());
                 let asset_id = el.get("assetId").and_then(|v| v.as_str()).map(|s| s.to_string());
-                storage::db_update_element(eid.to_string(), updated.to_string(), link_id, asset_id)?;
+                storage::db_update_element_in(&cli_deck(), eid.to_string(), updated.to_string(), link_id, asset_id)?;
                 println!("Updated {}", &eid[..8.min(eid.len())]);
                 return Ok(());
             }
@@ -503,17 +508,17 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
     let what = args.first().map(|s| s.as_str()).ok_or("Usage: add <slide|text> ...")?;
     match what {
         "slide" => {
-            let json_str = storage::db_get_slides()?;
+            let json_str = storage::db_get_slides_in(&cli_deck())?;
             let slides: Vec<Value> = serde_json::from_str(&json_str).unwrap_or_default();
             let pos = slides.len() as i32;
             let id = uuid::Uuid::new_v4().to_string();
-            storage::db_add_slide(id.clone(), pos, None)?;
+            storage::db_add_slide_in(&cli_deck(), id.clone(), pos, None)?;
             println!("Added slide {} at position {}", &id[..8], pos + 1);
         }
         "text" => {
             let slide_num: usize = args.get(1).and_then(|s| s.parse().ok()).ok_or("Usage: add text <slide_num> <text>")?;
             let text = args[2..].join(" ");
-            let slides_json = storage::db_get_slides()?;
+            let slides_json = storage::db_get_slides_in(&cli_deck())?;
             let slides: Vec<Value> = serde_json::from_str(&slides_json).unwrap_or_default();
             let slide = slides.get(slide_num - 1).ok_or("Slide not found")?;
             let slide_id = slide.get("id").and_then(|v| v.as_str()).ok_or("Bad slide")?;
@@ -523,10 +528,10 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
                 "id": el_id, "type": "text", "preset": "body", "html": text,
                 "position": { "x": 80, "y": 240, "width": 1760, "height": 200 }
             });
-            let elements_json = storage::db_get_slide_elements(slide_id.to_string())?;
+            let elements_json = storage::db_get_slide_elements_in(&cli_deck(), slide_id.to_string())?;
             let elements: Vec<Value> = serde_json::from_str(&elements_json).unwrap_or_default();
 
-            storage::db_add_element(
+            storage::db_add_element_in(&cli_deck(), 
                 slide_id.to_string(), el_id.clone(), "text".to_string(),
                 el_json.to_string(), None, None, elements.len() as i32
             )?;
@@ -543,7 +548,7 @@ fn cmd_insert(args: &[String]) -> Result<(), String> {
     }
     let pos: i32 = args.get(1).and_then(|s| s.parse().ok()).ok_or("Usage: insert slide <N>")?;
     let id = uuid::Uuid::new_v4().to_string();
-    storage::db_add_slide(id.clone(), pos - 1, None)?;
+    storage::db_add_slide_in(&cli_deck(), id.clone(), pos - 1, None)?;
     println!("Inserted slide {} at position {}", &id[..8], pos);
     Ok(())
 }
@@ -553,24 +558,24 @@ fn cmd_remove(args: &[String]) -> Result<(), String> {
     match what {
         "slide" => {
             let num: usize = args.get(1).and_then(|s| s.parse().ok()).ok_or("Usage: remove slide <N>")?;
-            let slides_json = storage::db_get_slides()?;
+            let slides_json = storage::db_get_slides_in(&cli_deck())?;
             let slides: Vec<Value> = serde_json::from_str(&slides_json).unwrap_or_default();
             let slide = slides.get(num - 1).ok_or("Slide not found")?;
             let slide_id = slide.get("id").and_then(|v| v.as_str()).ok_or("Bad slide")?;
-            storage::db_delete_slide(slide_id.to_string())?;
+            storage::db_delete_slide_in(&cli_deck(), slide_id.to_string())?;
             println!("Removed slide {}", num);
         }
         "element" => {
             let id_prefix = args.get(1).ok_or("Usage: remove element <id> [slide_num]")?;
             // Find full ID
-            let json_str = storage::db_load_presentation()?;
+            let json_str = storage::db_load_presentation_in(&cli_deck())?;
             let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
             for s in p.get("slides").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
                 let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 for el in s.get("elements").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
                     let eid = el.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     if eid.starts_with(id_prefix.as_str()) {
-                        storage::db_remove_element_from_slide(sid.to_string(), eid.to_string())?;
+                        storage::db_remove_element_from_slide_in(&cli_deck(), sid.to_string(), eid.to_string())?;
                         println!("Removed {} from slide", &eid[..8.min(eid.len())]);
                         return Ok(());
                     }
@@ -589,11 +594,11 @@ fn cmd_move(args: &[String]) -> Result<(), String> {
         "slide" => {
             let from: usize = args.get(1).and_then(|s| s.parse().ok()).ok_or("Usage: move slide <from> <to>")?;
             let to: i32 = args.get(2).and_then(|s| s.parse().ok()).ok_or("Usage: move slide <from> <to>")?;
-            let slides_json = storage::db_get_slides()?;
+            let slides_json = storage::db_get_slides_in(&cli_deck())?;
             let slides: Vec<Value> = serde_json::from_str(&slides_json).unwrap_or_default();
             let slide = slides.get(from - 1).ok_or("Slide not found")?;
             let slide_id = slide.get("id").and_then(|v| v.as_str()).ok_or("Bad slide")?;
-            storage::db_move_slide(slide_id.to_string(), to - 1)?;
+            storage::db_move_slide_in(&cli_deck(), slide_id.to_string(), to - 1)?;
             println!("Moved slide {} to position {}", from, to);
         }
         "element" => {
@@ -601,7 +606,7 @@ fn cmd_move(args: &[String]) -> Result<(), String> {
             let x: f64 = args.get(2).and_then(|s| s.parse().ok()).ok_or("Usage: move element <id> <x> <y>")?;
             let y: f64 = args.get(3).and_then(|s| s.parse().ok()).ok_or("Usage: move element <id> <x> <y>")?;
 
-            let json_str = storage::db_load_presentation()?;
+            let json_str = storage::db_load_presentation_in(&cli_deck())?;
             let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
             for s in p.get("slides").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
                 for el in s.get("elements").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
@@ -614,7 +619,7 @@ fn cmd_move(args: &[String]) -> Result<(), String> {
                         }
                         let link_id = el.get("linkId").and_then(|v| v.as_str()).map(|s| s.to_string());
                         let asset_id = el.get("assetId").and_then(|v| v.as_str()).map(|s| s.to_string());
-                        storage::db_update_element(eid.to_string(), updated.to_string(), link_id, asset_id)?;
+                        storage::db_update_element_in(&cli_deck(), eid.to_string(), updated.to_string(), link_id, asset_id)?;
                         println!("Moved {} to ({}, {})", &eid[..8.min(eid.len())], x, y);
                         return Ok(());
                     }
@@ -635,7 +640,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
     let json_str = args[2..].join(" ");
     let _new_data: Value = serde_json::from_str(&json_str).map_err(|e| format!("Invalid JSON: {}", e))?;
 
-    let export = storage::db_load_presentation()?;
+    let export = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&export).map_err(|e| e.to_string())?;
     for s in p.get("slides").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
         for el in s.get("elements").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
@@ -643,7 +648,7 @@ fn cmd_edit(args: &[String]) -> Result<(), String> {
             if eid.starts_with(id_prefix.as_str()) {
                 let link_id = el.get("linkId").and_then(|v| v.as_str()).map(|s| s.to_string());
                 let asset_id = el.get("assetId").and_then(|v| v.as_str()).map(|s| s.to_string());
-                storage::db_update_element(eid.to_string(), json_str.clone(), link_id, asset_id)?;
+                storage::db_update_element_in(&cli_deck(), eid.to_string(), json_str.clone(), link_id, asset_id)?;
                 println!("Updated {}", &eid[..8.min(eid.len())]);
                 return Ok(());
             }
@@ -662,9 +667,9 @@ fn cmd_export(args: &[String]) -> Result<(), String> {
     match format {
         "json" => {
             let json = if with_assets {
-                storage::db_export_json_with_assets()?
+                storage::db_export_json_with_assets_in(&cli_deck())?
             } else {
-                storage::db_load_presentation()?
+                storage::db_load_presentation_in(&cli_deck())?
             };
             if let Some(path) = output {
                 std::fs::write(path, &json).map_err(|e| e.to_string())?;
@@ -763,10 +768,10 @@ fn cmd_import(db_path: &str, args: &[String]) -> Result<(), String> {
     // bug); building in empty memory + atomic save gives a true clean slate.
     // main() already opened db_path, and open_memory_db is a no-op while a
     // DB is open, so close first to guarantee a fresh empty in-memory DB.
-    storage::close_db().map_err(|e| e.to_string())?;
-    storage::open_memory_db().map_err(|e| e.to_string())?;
-    storage::db_import_json(content)?;
-    storage::save_to_file(db_path)?;
+    storage::close_db(&cli_deck()).map_err(|e| e.to_string())?;
+    storage::open_memory_db(&cli_deck()).map_err(|e| e.to_string())?;
+    storage::db_import_json_in(&cli_deck(), content)?;
+    storage::save_to_file(&cli_deck(), db_path)?;
     println!("Imported from {}", input);
     Ok(())
 }
@@ -807,14 +812,14 @@ fn cmd_store_asset(args: &[String]) -> Result<(), String> {
         _ => "application/octet-stream",
     };
 
-    let _asset_id = storage::db_store_asset(rel_path.to_string(), data, mime.to_string(), None, None, None, None, None)?;
+    let _asset_id = storage::db_store_asset_in(&cli_deck(), rel_path.to_string(), data, mime.to_string(), None, None, None, None, None)?;
     println!("Stored {} ({} bytes)", rel_path, std::fs::metadata(file_path).map(|m| m.len()).unwrap_or(0));
     Ok(())
 }
 
 fn cmd_compact(args: &[String]) -> Result<(), String> {
     let all = args.iter().any(|a| a == "--all");
-    let result = storage::db_compact(all)?;
+    let result = storage::db_compact_in(&cli_deck(), all)?;
     let parsed: Value = serde_json::from_str(&result).unwrap_or(Value::Null);
     let saved = parsed.get("savedBytes").and_then(|v| v.as_i64()).unwrap_or(0);
     println!("Compacted. Saved {} bytes.", saved);
@@ -839,7 +844,7 @@ fn cmd_unpack(db_path: &str, args: &[String]) -> Result<(), String> {
 
     // Get assets via raw SQL (db_get_asset only gets one at a time)
     // This is acceptable since unpack is a bulk operation
-    let json_str = storage::db_load_presentation()?;
+    let json_str = storage::db_load_presentation_in(&cli_deck())?;
     let p: Value = serde_json::from_str(&json_str).map_err(|e| e.to_string())?;
 
     // Collect (asset_id, path) for every asset referenced by a current
@@ -860,7 +865,7 @@ fn cmd_unpack(db_path: &str, args: &[String]) -> Result<(), String> {
 
     let mut count = 0;
     for asset_id in &asset_ids {
-        let meta = match storage::db_get_asset_meta_by_id(asset_id.clone()) {
+        let meta = match storage::db_get_asset_meta_by_id_in(&cli_deck(), asset_id.clone()) {
             Ok(Some(m)) => m,
             Ok(None) => { eprintln!("  Warning: asset {} not found in DB", &asset_id[..8.min(asset_id.len())]); continue; }
             Err(e) => { eprintln!("  Warning: asset meta lookup failed: {}", e); continue; }
@@ -873,7 +878,7 @@ fn cmd_unpack(db_path: &str, args: &[String]) -> Result<(), String> {
         let is_image = path.starts_with("images/");
         if demos_only && !is_demo { continue; }
         if images_only && !is_image { continue; }
-        match storage::db_get_asset_bytes_by_id(asset_id.clone()) {
+        match storage::db_get_asset_bytes_by_id(&cli_deck(), asset_id.clone()) {
             Ok(data) => {
                 let full_path = format!("{}/{}", base_dir, path);
                 let dir = std::path::Path::new(&full_path).parent().unwrap();
@@ -896,7 +901,7 @@ fn asset_path_for_element(el: &Value) -> String {
     let Some(asset_id) = el.get("assetId").and_then(|v| v.as_str()) else {
         return "?".to_string();
     };
-    match storage::db_get_asset_meta_by_id(asset_id.to_string()) {
+    match storage::db_get_asset_meta_by_id_in(&cli_deck(), asset_id.to_string()) {
         Ok(Some(m)) => m.path.unwrap_or_else(|| format!("(asset {})", &asset_id[..8.min(asset_id.len())])),
         _ => format!("(asset {})", &asset_id[..8.min(asset_id.len())]),
     }

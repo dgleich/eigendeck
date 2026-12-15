@@ -4,7 +4,7 @@ Eigendeck's native menu is built in `src-tauri/src/lib.rs` → `build_app_menu()
 (Tauri `MenuBuilder`). Every custom item has a stable **id** and emits a
 `menu-event` that the frontend handles in `App.tsx` — the same ids on every
 platform, so the same handlers run everywhere. Predefined items
-(undo/copy/close-window/fullscreen/about/…) are Tauri built-ins.
+(copy/close-window/fullscreen/about/…) are Tauri built-ins.
 
 The layout is **platform-native** via `#[cfg(target_os = "…")]` — it is deliberately
 NOT the same on every OS. The common submenus are listed first; the platform table
@@ -17,7 +17,12 @@ after them covers what moves.
   HTML… (⇧P) / PDF (Screenshots)…, Presentation Settings…, Compact (Free Unused
   Assets), Generate Missing Snapshots (`generate-snapshots`) / Refresh All
   Snapshots (`refresh-snapshots`), Install LLM Tools…, Close Window.
-- **Edit**: Undo, Redo, Cut, Copy, Paste, Paste as… (`paste-as`), Select All.
+- **Edit**: Undo (`undo`, Cmd+Z), Redo (`redo`, Shift+Cmd+Z), Cut, Copy, Paste, Paste as…
+  (`paste-as`), Select All. Undo and Redo are Eigendeck's own items, not the built-ins,
+  so they work like other apps (#228): they undo the typing in the text field or text box
+  being edited, and otherwise the last change to the deck (`src/lib/undoRoute.ts`). On
+  macOS the built-in items sent AppKit's `undo:` to the web view, so a click never
+  reached the deck.
 - **View**: Present Mode (F5), Screen Share Presentation, Present in This Window,
   Toggle Speaker Notes (⌥S), Toggle Inspector, History (⇧H), Snap to Grid / Show
   Grid Points (checkable), Hide Window Chrome (⇧F), Customize Toolbar…, Debug

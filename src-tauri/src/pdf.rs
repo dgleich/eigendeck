@@ -178,11 +178,13 @@ fn render_page_inner(
 #[tauri::command]
 pub async fn db_render_pdf_page(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     asset_id: String,
     page: u32,
     max_width: u32,
     max_height: u32,
 ) -> Result<tauri::ipc::Response, String> {
+    let deck = crate::decks::deck_of(&window)?;
     let png = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let t_total = std::time::Instant::now();
         plog!("[pdf] db_render_pdf_page asset={} page={} {}x{}",
@@ -193,7 +195,7 @@ pub async fn db_render_pdf_page(
         plog!("[pdf] get_pdfium (bind): {}ms", t_bind.elapsed().as_millis());
 
         let t_fetch = std::time::Instant::now();
-        let bytes = storage::db_get_asset_bytes_by_id(asset_id.clone())?;
+        let bytes = storage::db_get_asset_bytes_by_id(&deck, asset_id.clone())?;
         plog!("[pdf] db_get_asset_by_id ({}KB): {}ms",
             bytes.len() / 1024, t_fetch.elapsed().as_millis());
 
@@ -213,10 +215,11 @@ pub async fn db_render_pdf_page(
 #[tauri::command]
 pub fn db_pdf_page_count(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     asset_id: String,
 ) -> Result<u32, String> {
     let pdfium = get_pdfium(&app)?;
-    let bytes = storage::db_get_asset_bytes_by_id(asset_id.clone())?;
+    let bytes = storage::db_get_asset_bytes_by_id(&crate::decks::deck_of(&window)?, asset_id.clone())?;
     let document = pdfium
         .load_pdf_from_byte_slice(&bytes, None)
         .map_err(|e| format!("load_pdf_from_byte_slice for {}: {}", asset_id, e))?;

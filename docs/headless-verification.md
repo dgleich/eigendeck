@@ -89,6 +89,9 @@ Short list — everything else, prefer a tier above:
 - The **Print → Save as PDF** *dialog UX* itself (but the print HTML, the
   `domToDataUrl` capture, and `page.pdf()` output are all checkable via tiers 2/3).
 
+Cases for these go in `docs/macos-test-cases.md`, the catalog for the macOS test driver
+we plan to build in a separate macOS VM.
+
 ## Rule of thumb
 Before writing "verify this on the Mac," ask: is it macOS-native code, macOS
 clipboard, or a pixel-perfect WebKit judgment? If not, a tier above can check it —

@@ -8,10 +8,11 @@ import { availableMonitors, currentMonitor, getCurrentWindow } from '@tauri-apps
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { createAppWindow } from './appWindow';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
-import { emitTo, listen } from '@tauri-apps/api/event';
+import { emitTo } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import type { Monitor } from '@tauri-apps/api/window';
 import type { Presentation } from '../types/presentation';
+import { childLabel, listenHere } from './windowLabels';
 
 let presenterWindow: WebviewWindow | null = null;
 let navigationListener: (() => void) | null = null;
@@ -144,7 +145,7 @@ export async function openPresenterWindow(
     // and the wait below would time out and close a window that was fine.
     let markReady: () => void = () => {};
     const readyPromise = new Promise<void>((resolve) => { markReady = resolve; });
-    const unlistenReady = await listen('presenter:ready', () => markReady());
+    const unlistenReady = await listenHere('presenter:ready', () => markReady());
 
     if (windowed) {
       // Size the window to the slide's aspect ratio so the shared window shows
@@ -155,7 +156,7 @@ export async function openPresenterWindow(
       const winW = 1280;
       const winH = Math.round(winW * (ah / aw));
       console.log(`[multi-monitor] SCREEN-SHARE MODE — windowed chromeless presenter ${winW}x${winH} on the current monitor`);
-      presenterWindow = createAppWindow('presenter', {
+      presenterWindow = createAppWindow(childLabel('presenter'), {
         url: '/presenter.html',
         // Title shows in the OS/Zoom "share a window" picker — keep it findable.
         title: 'Eigendeck Presentation',
@@ -173,7 +174,7 @@ export async function openPresenterWindow(
       const logW = Math.round(projector!.width / s);
       const logH = Math.round(projector!.height / s);
       console.log(`[multi-monitor] Opening presenter on "${projector!.name}" physical=(${projector!.x}, ${projector!.y}) ${projector!.width}x${projector!.height} scale=${s} logical=(${logX}, ${logY}) ${logW}x${logH}`);
-      presenterWindow = createAppWindow('presenter', {
+      presenterWindow = createAppWindow(childLabel('presenter'), {
         url: '/presenter.html',
         title: 'Eigendeck Presenter',
         x: logX,
@@ -203,7 +204,7 @@ export async function openPresenterWindow(
     if (!windowed) {
       console.log('[multi-monitor] Window ready, setting window level above menu bar');
       try {
-        await invoke('set_window_above_menubar', { label: 'presenter' });
+        await invoke('set_window_above_menubar', { label: childLabel('presenter') });
       } catch (e) {
         console.warn('[multi-monitor] Could not set window level:', e);
       }
@@ -212,7 +213,7 @@ export async function openPresenterWindow(
     // Send presentation data. `windowed` tells the projector webview it's the
     // chromeless screen-share window, so it can show a drag handle (a chromeless
     // window has no title bar to grab).
-    await emitTo('presenter', 'presenter:init', {
+    await emitTo(childLabel('presenter'), 'presenter:init', {
       presentation,
       currentIndex,
       projectPath,
@@ -233,7 +234,7 @@ export async function openPresenterWindow(
 export async function navigatePresenter(index: number): Promise<void> {
   if (!presenterWindow) return;
   try {
-    await emitTo('presenter', 'presenter:goto', { index });
+    await emitTo(childLabel('presenter'), 'presenter:goto', { index });
   } catch (e) {
     console.error('Failed to navigate presenter:', e);
   }
@@ -247,7 +248,7 @@ export async function navigatePresenter(index: number): Promise<void> {
 export async function zoomPresenter(zoom: number, fx: number, fy: number): Promise<void> {
   if (!presenterWindow) return;
   try {
-    await emitTo('presenter', 'presenter:zoom', { zoom, fx, fy });
+    await emitTo(childLabel('presenter'), 'presenter:zoom', { zoom, fx, fy });
   } catch (e) {
     console.error('Failed to zoom presenter:', e);
   }
@@ -291,7 +292,7 @@ export async function swapPresenterDisplay(): Promise<void> {
     await presenterWindow.setPosition(new PhysicalPosition(mainMon.position.x, mainMon.position.y));
     await presenterWindow.setSize(new PhysicalSize(mainMon.size.width, mainMon.size.height));
     // Re-assert the above-the-menubar level so it covers the new display fully.
-    try { await invoke('set_window_above_menubar', { label: 'presenter' }); } catch { /* best effort */ }
+    try { await invoke('set_window_above_menubar', { label: childLabel('presenter') }); } catch { /* best effort */ }
   } catch (e) {
     console.error('[multi-monitor] swap displays failed:', e);
   }
@@ -303,7 +304,7 @@ export async function swapPresenterDisplay(): Promise<void> {
 export async function updatePresenterData(presentation: Presentation): Promise<void> {
   if (!presenterWindow) return;
   try {
-    await emitTo('presenter', 'presenter:update', { presentation });
+    await emitTo(childLabel('presenter'), 'presenter:update', { presentation });
   } catch (e) {
     console.error('Failed to update presenter:', e);
   }

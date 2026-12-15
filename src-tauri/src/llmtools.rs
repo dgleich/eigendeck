@@ -88,7 +88,7 @@ pub fn install_llm_tools(
     app: tauri::AppHandle,
     target_dir: String,
 ) -> Result<String, String> {
-    crate::fscmds::require_main(&window)?; // audit C-3: writes a tool kit into a caller-chosen directory
+    crate::fscmds::require_deck_window(&window)?; // audit C-3: writes a tool kit into a caller-chosen directory
     let target = Path::new(&target_dir);
     if !target.is_dir() {
         return Err(format!("Target folder does not exist: {}", target_dir));

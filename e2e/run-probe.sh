@@ -91,5 +91,8 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -c "
   # EXIT' then does the thorough anchored global sweep so nothing is orphaned.
   pkill -9 -P \$TD 2>/dev/null
   kill -9 \$TD \$HS 2>/dev/null
+  # The throwaway cache/data folders are this run's only: remove them, or every
+  # run leaves ~40 MB in /tmp (thousands of runs filled the disk, 2026-12-09).
+  rm -rf \"\$XDG_CACHE_HOME\" \"\$XDG_DATA_HOME\"
   exit \$RC
 "
