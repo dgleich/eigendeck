@@ -1326,17 +1326,11 @@ export function DraggableBox({
             { label: 'Edit Text', onClick: () => onEdit() },
             { separator: true as const },
           ] : []),
-          { label: 'Cut', shortcut: '\u2318X', onClick: () => {
-            // Copy then delete
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true }));
-            setTimeout(() => onDelete(), 50);
-          }},
-          { label: 'Copy', shortcut: '\u2318C', onClick: () => {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true }));
-          }},
-          { label: 'Paste', shortcut: '\u2318V', onClick: () => {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', metaKey: true }));
-          }},
+          // The real clipboard, as Edit > Cut, Copy and Paste use (#233): a cut
+          // deletes only after its copy was written.
+          { label: 'Cut', shortcut: '\u2318X', onClick: () => { void import('../lib/clipCopy').then((m) => m.cutSelection({ slideListFocused: false })); } },
+          { label: 'Copy', shortcut: '\u2318C', onClick: () => { void import('../lib/clipCopy').then((m) => m.copySelection()); } },
+          { label: 'Paste', shortcut: '\u2318V', onClick: () => { void import('../lib/clipCopy').then((m) => m.pasteOrPasteAs()); } },
           { separator: true },
           { label: 'Delete', shortcut: '\u232B', onClick: onDelete },
           { separator: true },
@@ -1525,13 +1519,8 @@ function ArrowRenderer({
         if (!isSelected) onSelect();  // Finder rule: don't clobber an existing selection
         const store = usePresentationStore.getState();
         const items: import('./ContextMenu').MenuEntry[] = [
-          { label: 'Cut', shortcut: '\u2318X', onClick: () => {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true }));
-            setTimeout(() => onDelete(), 50);
-          }},
-          { label: 'Copy', shortcut: '\u2318C', onClick: () => {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true }));
-          }},
+          { label: 'Cut', shortcut: '\u2318X', onClick: () => { void import('../lib/clipCopy').then((m) => m.cutSelection({ slideListFocused: false })); } },
+          { label: 'Copy', shortcut: '\u2318C', onClick: () => { void import('../lib/clipCopy').then((m) => m.copySelection()); } },
           { separator: true },
           { label: 'Delete', shortcut: '\u232B', onClick: onDelete },
           { separator: true },

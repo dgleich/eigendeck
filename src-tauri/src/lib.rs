@@ -1173,11 +1173,14 @@ pub fn run() {
             testmcp::testmcp_reply,
             pasteboard::pasteboard_list_drag_types,
             pasteboard::pasteboard_read_drag_type,
-            clip::clip_copy_asset,
-            clip::clip_peek_internal,
-            clip::clip_paste_asset,
-            clip::clip_clear_internal,
             clip::clip_read_system_image,
+            clipcmd::clip_copy,
+            clipcmd::clip_peek,
+            clipcmd::clip_paste,
+            #[cfg(debug_assertions)]
+            clipcmd::clip_debug_envelope,
+            #[cfg(debug_assertions)]
+            clipcmd::clip_debug_write_text,
             set_window_above_menubar,
             set_window_document,
             set_toolbar_fields,

@@ -36,7 +36,6 @@ import { PromoteChooser } from './components/PromoteChooser';
 import { usePresentationStore } from './store/presentation';
 import { createTextElement, boxShadowExtents } from './types/presentation';
 import { askConfirm } from './lib/confirmDialog';
-import type { SlideElement } from './types/presentation';
 import { usePreference, getPreference } from './lib/preferences';
 import { INSERT_ITEMS, INSERT_GROUP_ORDER } from './lib/insertItems';
 import {
@@ -52,15 +51,13 @@ import {
   openLaunchFile,
   syncRecentMenu,
 } from './store/fileOps';
-import { flushToSqlite, undoWithNav, redoWithNav, getDeckToken, getPasteIdentity } from './store/presentation';
+import { flushToSqlite, undoWithNav, redoWithNav, getDeckToken } from './store/presentation';
 import { withBusy, useBusyStore } from './store/busy';
 import { BusyOverlay } from './components/BusyOverlay';
 import './App.css';
 import { readFileNative, readTextFileNative, writeFileNative, writeTextFileNative } from './lib/nativeFs';
 import { extractDemoPieceNames } from './lib/demoPieces';
-import { isCopyableAsset, copyAssetElement, clearInternalClip, pasteAssetElement, textElementClipboardHtml } from './lib/elementClipboard';
-import { encodeClipHtml } from './lib/clipboardModel';
-import { linkPastedToSource } from './lib/pasteClip';
+import { currentClip, copySelection, cutSelection } from './lib/clipCopy';
 import { eventInTextEditor } from './lib/editableTarget';
 import { menuUndo, noteKeyUndo } from './lib/undoRoute';
 import { PasteAsModal } from './components/PasteAsModal';
@@ -1363,127 +1360,28 @@ function App() {
       // so system clipboard images take priority over internal clipboard
     };
     window.addEventListener('keydown', handleKeyDown);
-    // Internal element/slide paste — runs on the paste event so it doesn't
-    // block the system clipboard (image paste in SlideEditor gets first pick)
-    const handlePaste = async (e: ClipboardEvent) => {
-      // Bail when the caret is in a text editor. Checks focus/selection, not just
-      // e.target — WebKit can dispatch a keyboard paste with target=<body> while
-      // editing, which an e.target-only guard misses → double paste (element +
-      // caret text). See editableTarget.ts.
-      if (eventInTextEditor(e)) return;
-      // Capture (synchronously, before any await) whether the SYSTEM clipboard
-      // carries an image — clipboardData is neutered after an await.
-      let sysImage = false;
-      if (e.clipboardData?.items) {
-        for (const item of Array.from(e.clipboardData.items)) {
-          if (item.type.startsWith('image/')) { sysImage = true; break; }
-        }
-      }
-      // Asset round-trip (image/SVG) via the internal clip — works cross-deck
-      // and cross-window, storing the bytes into THIS deck. Preferred over both
-      // the system image and the in-app clipboardRef. Staleness-checked in Rust,
-      // so a foreign copy after an eigendeck copy falls through to SlideEditor.
-      const pastedAsset = await pasteAssetElement();
-      if (pastedAsset) {
-        e.preventDefault();
-        const state = usePresentationStore.getState();
-        const el = pastedAsset.element;
-        const link = pastedAsset.link;
-        const curSlideId = state.presentation.slides[state.currentSlideIndex]?.id;
-        // Offset ONLY for a same-slide paste (an independent copy sitting beside
-        // the original). A cross-slide paste keeps the source coordinates so the
-        // animation link interpolates in place — matching the element path
-        // (pasteClip.ts), which offsets only when sameSlide. Offsetting here drifted
-        // a linked image by 40px on the target slide.
-        const sameSlide = !link.fromSlideId || curSlideId === link.fromSlideId;
-        const p = (el as { position?: { x: number; y: number; width: number; height: number } }).position;
-        if (p && sameSlide) (el as { position: typeof p }).position = { ...p, x: p.x + 40, y: p.y + 40 };
-        state.addElement(el);
-        state.selectObject({ type: 'element', id: el.id });
-        // Cross-slide paste of an image → animation link to the source (same rule
-        // as element paste; the metadata rode in the asset payload because
-        // arboard's image write clobbers the html private flavor).
-        if (link.sourceId && link.fromSlideId && !link.sourceSyncId && curSlideId !== link.fromSlideId) {
-          linkPastedToSource(el.id, link.fromSlideId, link.sourceId);
-        }
-        return;
-      }
-      // Foreign system image → let SlideEditor handle it.
-      if (sysImage) return;
-    };
-    window.addEventListener('paste', handlePaste);
-
-    // SYSTEM-clipboard write happens on the 'copy' EVENT (race-free): for text,
-    // setData('text/html') — the WebKit-reliable path; for image/SVG,
-    // preventDefault so the browser doesn't clobber our native arboard write,
-    // then copyAssetElement (system image + cross-window internal clip).
+    // Copy and Cut (Edit menu, keyboard): an element, a multi-selection or the slide
+    // goes to the native clipboard through Rust with every asset it uses (#217;
+    // src/lib/clipCopy.ts). Text being edited keeps the editor's own copy (CP-6).
+    // Paste is SlideEditor's paste ladder, which reads an Eigendeck copy first.
     const handleCopy = (e: ClipboardEvent) => {
-      // A copy to the SYSTEM clipboard from editing a text element (or an
-      // input/textarea) supersedes any prior element/slide copy. Clear our
-      // internal buffer so a later CANVAS paste can't serve the STALE old
-      // element — the "multiple clipboards" desync. The system clipboard is
-      // authoritative after this; SlideElementRenderer's onCopy has already
-      // written the selection there.
-      if (eventInTextEditor(e)) {
-        void clearInternalClip();
-        return;
-      }
-      if (!e.clipboardData) return;
-      const state = usePresentationStore.getState();
-      const sel = state.selectedObject;
-      const slide = state.presentation.slides[state.currentSlideIndex];
-      if (!slide) return;
-      // Which deck this clip came from: a paste only joins or links within one deck.
-      const fromDeck = getPasteIdentity();
-
-      // Write the PRIVATE Eigendeck flavor (element/slide JSON, base64 in
-      // text/html) onto the OS clipboard for every copy, so paste reads an
-      // internal copy back with full fidelity straight from the clipboard — no
-      // separate buffer to desync (docs/copy-and-paste.md). `visibleHtml`/`plain`
-      // are the foreign-app fallbacks.
-      let clip: Parameters<typeof encodeClipHtml>[0] | null = null;
-      let visibleHtml = '';
-      let plain = '';
-      let assetEl: SlideElement | null = null;
-
-      if (sel?.type === 'element') {
-        const el = slide.elements.find((x) => x.id === sel.id);
-        if (el) {
-          clip = { kind: 'elements', elements: [el], fromSlideId: slide.id, fromSlideIndex: state.currentSlideIndex, fromDeck };
-          if (el.type === 'text') {
-            const r = textElementClipboardHtml(el, slide, state.presentation.config, state.presentation.theme);
-            visibleHtml = r.styledHtml; plain = r.plain;
-          } else if (el.type === 'html') {
-            // Raw-HTML element (#137): put its source on the clipboard as the
-            // visible flavors, so it renders/pastes into foreign apps and shows
-            // up as real content (not just the empty private-flavor wrapper).
-            visibleHtml = (el as { html?: string }).html || '';
-            plain = visibleHtml;
-          }
-          if (isCopyableAsset(el)) assetEl = el;
-        }
-      } else if (sel?.type === 'multi') {
-        const els = slide.elements.filter((x) => sel.ids.includes(x.id));
-        if (els.length) clip = { kind: 'elements', elements: els, fromSlideId: slide.id, fromSlideIndex: state.currentSlideIndex, fromDeck };
-      } else if (!sel || sel.type === 'slide') {
-        clip = { kind: 'slide', slide, fromSlideId: slide.id, fromSlideIndex: state.currentSlideIndex, fromDeck };
-      }
-      if (!clip) { void clearInternalClip(); return; }
-
+      if (eventInTextEditor(e)) return;
+      if (!currentClip(usePresentationStore.getState())) return;
       e.preventDefault();
-      e.clipboardData.setData('text/html', encodeClipHtml(clip, visibleHtml));
-      if (plain) e.clipboardData.setData('text/plain', plain);
-      // Asset element: ALSO place the image bytes on the clipboard for foreign
-      // paste (arboard). The link metadata rides in the asset payload since the
-      // image write clobbers the text/html private flavor.
-      if (assetEl) void copyAssetElement(assetEl, { fromSlideId: slide.id, fromSlideIndex: state.currentSlideIndex });
-      else void clearInternalClip();
+      void copySelection();
     };
+    const handleCut = (e: ClipboardEvent) => {
+      if (eventInTextEditor(e)) return;
+      e.preventDefault();
+      const slideListFocused = !!(document.activeElement as HTMLElement | null)?.closest?.('.sidebar');
+      void cutSelection({ slideListFocused });
+    };
+    window.addEventListener('cut', handleCut);
     window.addEventListener('copy', handleCopy);
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('paste', handlePaste);
+      window.removeEventListener('cut', handleCut);
       window.removeEventListener('copy', handleCopy);
     };
   }, []);

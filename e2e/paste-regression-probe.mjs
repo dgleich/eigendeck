@@ -7,6 +7,7 @@
 //   E2E_MODE=text (caret-paste deck): CP-36 paste at the caret inserts marked HTML
 //     sanitized, with no canvas element; CP-40 Cmd+Shift+V does nothing.
 import { openApp, exec, execA, sleep, quit } from './_ui.mjs';
+import { nativeCopy } from './_clip.mjs';
 const APP = process.env.E2E_APP, DECK = process.env.E2E_DECK, MODE = process.env.E2E_MODE || 'image';
 const fail = (m) => { console.error('PASTE_REGRESSION_FAIL:', m); process.exit(1); };
 
@@ -26,8 +27,7 @@ if (MODE === 'image') {
   // CP-19: copy the image, paste it twice onto slide 1.
   const assets0 = await assetCount();
   await st(`s.selectSlide(0); s.selectObject({ type: 'element', id: 'img0' }); return 1;`);
-  await fire('copy');
-  await sleep(1500); // the image copy finishes asynchronously in Rust
+  await nativeCopy(exec, sid).catch((e) => fail(String(e)));
   await st(`s.selectSlide(1); s.selectObject({ type: 'slide' }); return 1;`);
   await fire('paste'); await sleep(1200);
   await st(`s.selectObject({ type: 'slide' }); return 1;`);

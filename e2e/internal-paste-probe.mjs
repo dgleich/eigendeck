@@ -1,11 +1,12 @@
-// Copy/paste redesign e2e: an INTERNAL element copy round-trips through the OS
-// clipboard's private flavor (encodeClipHtml → clipboardData → decodeClipHtml →
-// pasteInternalClip), with NO clipboardRef buffer. Cross-platform — drives real
-// synthetic copy/paste events on Linux WebKitGTK. Asserts:
-//   - a copy event writes the private flavor (data-eigendeck-json) to text/html
-//   - pasting that html onto ANOTHER slide adds the element there
-//   - a STALE case: after copying TEXT to the clipboard, a canvas paste does NOT
-//     resurrect the earlier element (the desync bug this redesign kills)
+// An INTERNAL element copy round-trips through the native clipboard's private
+// format (clip_copy -> dev.eigendeck.clip.v1 -> clip_paste -> pasteInternalClip).
+// Drives the real copy and paste events on Linux WebKitGTK. Asserts:
+//   - a copy event writes Eigendeck's private format to the system clipboard
+//   - pasting onto ANOTHER slide adds the element there, linked (CP-11)
+//   - a STALE case: after another app copies text, a canvas paste does NOT
+//     resurrect the earlier element (CP-8)
+//   - a slide copy pastes as a new slide with fresh ids (CP-18)
+import { nativeCopy, nativePaste, writeForeignText } from './_clip.mjs';
 const BASE = 'http://127.0.0.1:4444', APP = process.env.E2E_APP, DECK = process.env.E2E_DECK;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function post(p, b) { const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); const t = await r.text(); try { return JSON.parse(t) } catch { return t } }
@@ -25,21 +26,15 @@ const elsOn = async (i) => exec(sid, `return (window.__eigendeck.store.getState(
 await exec(sid, `window.__eigendeck.store.getState().selectSlide(0);`);
 const srcId = await exec(sid, `const s=window.__eigendeck.store.getState().presentation.slides[0].elements[0]; window.__eigendeck.store.getState().selectObject({type:'element',id:s.id}); return s.id;`);
 if (!srcId) fail('no element on slide 0');
-const copiedHtml = await exec(sid, `
-  const dt = new DataTransfer();
-  document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
-  return dt.getData('text/html');
-`);
-if (!/data-eigendeck-json=/.test(copiedHtml || '')) fail(`copy did not write the private flavor: ${String(copiedHtml).slice(0,120)}`);
-console.log('  copy wrote the private Eigendeck flavor (data-eigendeck-json)');
+const env = await nativeCopy(exec, sid).catch((e) => fail(String(e)));
+if (env.kind !== 'elements' || env.payload?.elements?.[0]?.id !== srcId) fail(`copy wrote the wrong clip: ${JSON.stringify(env).slice(0, 200)}`);
+if (!env.source?.pasteIdentity) fail('copy did not record which deck it came from');
+console.log('  copy wrote the private Eigendeck format to the system clipboard');
 
 // --- paste it onto slide 1 → the element should appear there ---
 await exec(sid, `window.__eigendeck.store.getState().selectSlide(1); window.__eigendeck.store.getState().selectObject({type:'slide'});`);
 let base = (await elsOn(1)).length;
-await exec(sid, `
-  const dt = new DataTransfer(); dt.setData('text/html', ${JSON.stringify(copiedHtml)});
-  document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-`);
+await nativePaste(exec, sid);
 let els1;
 for (let i = 0; i < 20; i++) { els1 = await elsOn(1); if (els1.length > base) break; await sleep(300); }
 if (els1.length !== base + 1) fail(`internal paste: expected ${base + 1} els on slide 1, got ${els1.length}`);
@@ -57,12 +52,10 @@ if (!linkInfo.pastedLink || linkInfo.pastedLink !== linkInfo.srcLink) {
 }
 console.log('  cross-slide paste created an animation link (shared linkId)');
 
-// --- STALE guard: now put TEXT on the clipboard, canvas-paste → must NOT paste the element ---
+// --- STALE guard: another app copies TEXT, canvas-paste → must NOT paste the element ---
 base = (await elsOn(1)).length;
-await exec(sid, `
-  const dt = new DataTransfer(); dt.setData('text/plain', 'just plain foreign text');
-  document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-`);
+await writeForeignText(exec, sid, 'just plain foreign text');
+await nativePaste(exec, sid, { 'text/plain': 'just plain foreign text' });
 await sleep(1200);
 els1 = await elsOn(1);
 // a plain-text paste creates ONE text element, and must NOT resurrect the copied element
@@ -75,18 +68,11 @@ console.log('  stale guard OK — a later text paste does not resurrect the copi
 //     current slide (the old pasteInternalClip bug). ---
 await exec(sid, `const s=window.__eigendeck.store.getState(); s.selectSlide(0); s.selectObject({type:'slide'});`);
 const slide0Sig = await exec(sid, `return JSON.stringify(window.__eigendeck.store.getState().presentation.slides[0].elements.map(e=>e.html||e.type));`);
-const slideCopyHtml = await exec(sid, `
-  const dt = new DataTransfer();
-  document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
-  return dt.getData('text/html');
-`);
-if (!/data-eigendeck-json=/.test(slideCopyHtml || '')) fail('slide copy did not write the private flavor');
+const slideEnv = await nativeCopy(exec, sid).catch((e) => fail(String(e)));
+if (slideEnv.kind !== 'slides') fail(`slide copy wrote kind ${slideEnv.kind}`);
 await exec(sid, `const s=window.__eigendeck.store.getState(); s.selectSlide(1); s.selectObject({type:'slide'});`);
 const nBefore = Number(await exec(sid, `return window.__eigendeck.store.getState().presentation.slides.length;`));
-await exec(sid, `
-  const dt = new DataTransfer(); dt.setData('text/html', ${JSON.stringify(slideCopyHtml)});
-  document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-`);
+await nativePaste(exec, sid);
 let nAfter = nBefore;
 for (let i = 0; i < 20; i++) { nAfter = Number(await exec(sid, `return window.__eigendeck.store.getState().presentation.slides.length;`)); if (nAfter > nBefore) break; await sleep(300); }
 if (nAfter !== nBefore + 1) fail(`slide paste: expected +1 slide, got ${nBefore} -> ${nAfter}`);

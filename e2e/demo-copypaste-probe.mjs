@@ -1,15 +1,13 @@
 // #188 ("we can't cut-paste demos at all"): guard for the demo copy -> paste ->
 // render LOGIC. Mirrors internal-paste-probe.mjs for a DEMO element: store a demo
-// asset, add a demo to slide 0, fire a real 'copy' event, paste the resulting
-// clipboard HTML onto slide 1, and assert a demo with the same assetId appears
-// there and mounts its iframe.
+// asset, add a demo to slide 0, fire a real 'copy' event (which writes the native
+// clipboard through Rust), paste onto slide 1, and assert a demo with the same
+// assetId appears there and mounts its iframe. The copy must carry the demo's
+// bytes in the asset blob; a same-deck paste reuses the asset (no new rows).
 //
-// This passes, which is itself the #188 finding so far: the handlers, the clip
-// encoding, normalizeUntrustedElement and pasteInternalClip all handle a demo.
 // It does NOT cover how Cmd+C / Cmd+V / Cmd+X reach those handlers: it dispatches
-// the ClipboardEvents directly on the parent document. The working theory for
-// #188 lives there (no 'cut' listener exists, and a focused demo iframe takes the
-// native copy/paste away from the parent), so a failure there will not show here.
+// the ClipboardEvents directly on the parent document.
+import { nativeCopy, nativePaste } from './_clip.mjs';
 const BASE = 'http://127.0.0.1:4444', APP = process.env.E2E_APP, DECK = process.env.E2E_DECK;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function post(p, b) { const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); const t = await r.text(); try { return JSON.parse(t) } catch { return t } }
@@ -39,30 +37,19 @@ console.log('  slide 0 has a demo element');
 
 // --- select the demo on slide 0 and fire a REAL copy event ---
 await exec(sid, `const s=window.__eigendeck.store.getState().presentation.slides[0].elements.find(e=>e.type==='demo'); window.__eigendeck.store.getState().selectObject({type:'element',id:s.id});`);
-const copiedHtml = await exec(sid, `
-  const dt = new DataTransfer();
-  document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }));
-  return dt.getData('text/html');
-`);
-if (!/data-eigendeck-json=/.test(copiedHtml || '')) fail(`COPY did not write the private flavor for a demo: ${String(copiedHtml).slice(0, 160)}`);
-// Decode the clip the way clipboardModel.decodeClipHtml does (base64 JSON in the
-// data-eigendeck-json attribute) and check it carries THIS demo.
-const b64 = (copiedHtml.match(/data-eigendeck-json=["']([A-Za-z0-9+/=]+)["']/) || [])[1];
-let clip = null;
-try { clip = JSON.parse(Buffer.from(b64 || '', 'base64').toString('utf8')); } catch { /* asserted below */ }
-const clipDemo = clip?.kind === 'elements' && (clip.elements || []).find(e => e.type === 'demo');
-if (!clipDemo || clipDemo.assetId !== assetId) fail(`copied clip does not carry the demo with assetId ${assetId}: ${JSON.stringify(clip).slice(0, 200)}`);
-console.log(`  copy wrote the private flavor, and the clip carries the demo (assetId ${assetId.slice(0, 8)})`);
+const env = await nativeCopy(exec, sid).catch((e) => fail(String(e)));
+const clipDemo = env.kind === 'elements' && (env.payload?.elements || []).find(e => e.type === 'demo');
+if (!clipDemo || clipDemo.assetId !== assetId) fail(`copied clip does not carry the demo with assetId ${assetId}: ${JSON.stringify(env).slice(0, 200)}`);
+if (!(env.assets || []).some(a => a.id === assetId && a.hash)) fail(`copy did not list the demo asset: ${JSON.stringify(env.assets)}`);
+if (!(env.blobBytes > DEMO_HTML.length)) fail(`copy did not carry the demo's bytes (blob ${env.blobBytes})`);
+console.log(`  copy wrote the native clip, carrying the demo and its bytes (assetId ${assetId.slice(0, 8)})`);
 
 // --- paste onto slide 1 → a demo element should appear there ---
 await exec(sid, `window.__eigendeck.store.getState().selectSlide(1); window.__eigendeck.store.getState().selectObject({type:'slide'});`);
 const base = (await elsOn(1)).length;
 await sleep(500);   // let slide 1 settle before counting its demo iframes
 const framesBefore = await exec(sid, `return document.querySelectorAll('iframe.el-demo-frame').length`);
-await exec(sid, `
-  const dt = new DataTransfer(); dt.setData('text/html', ${JSON.stringify(copiedHtml)});
-  document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-`);
+await nativePaste(exec, sid);
 let els1;
 for (let i = 0; i < 20; i++) { els1 = await elsOn(1); if (els1.length > base) break; await sleep(300); }
 if (els1.length !== base + 1) fail(`DEMO PASTE FAILED: expected ${base + 1} els on slide 1, got ${els1.length} (${JSON.stringify(els1)})`);
