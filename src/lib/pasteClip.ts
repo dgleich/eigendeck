@@ -37,17 +37,17 @@ export function linkPastedToSource(pastedId: string, fromSlideId: string | undef
   state.linkElements(pastedId, srcSlideIdx, sourceId);
 }
 
-export function pasteInternalClip(clip: EigendeckClip): void {
+export function pasteInternalClip(clip: EigendeckClip, opts: { slideAt?: number } = {}): void {
   const state = usePresentationStore.getState();
 
   if (clip.kind === 'slide') {
     // Paste the COPIED slide (clip.slide) as a new, independent slide after the
     // current slide/group — NOT a duplicate of the current slide. Same-deck this
-    // is "copy slide 2, paste it"; cross-deck it inserts the slide (assets that
-    // aren't in the target deck come in broken — the clip is JSON, not bytes; #167).
+    // is "copy slide 2, paste it"; cross-deck it inserts the slide, whose assets
+    // Rust has already brought into this deck (clip_paste, #217).
     const s = clip.slide as { elements?: SlideElement[] } | undefined;
     if (s?.elements) s.elements = normalizeClipElements(s.elements); // drop unsafe els before install
-    state.pasteSlide(clip.slide);
+    state.pasteSlide(clip.slide, opts.slideAt);
     return;
   }
 

@@ -39,6 +39,7 @@ pub mod clipcmd;
 pub mod clipfmt;
 pub mod clipimport;
 pub mod nativeclip;
+pub mod slidedrag;
 // Debug tooling (the Debug menu, its batch/diagnostic commands, the pasteboard
 // dump) is compiled ONLY into debug builds — none of it ships in a release
 // binary. Every debug:: reference below is #[cfg(debug_assertions)]-gated to match.
@@ -1177,6 +1178,10 @@ pub fn run() {
             clipcmd::clip_copy,
             clipcmd::clip_peek,
             clipcmd::clip_paste,
+            slidedrag::slide_drag_hover,
+            slidedrag::slide_drag_end,
+            slidedrag::slide_drag_drop,
+            slidedrag::slide_drag_take,
             #[cfg(debug_assertions)]
             clipcmd::clip_debug_envelope,
             #[cfg(debug_assertions)]

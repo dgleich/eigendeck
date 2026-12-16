@@ -149,7 +149,7 @@ export async function cutSelection(opts: { slideListFocused: boolean }): Promise
  *  Eigendeck copy this version can read; the caller then pastes the public formats. */
 export async function pasteFromClipboard(): Promise<boolean> {
   const { invoke } = await import('@tauri-apps/api/core');
-  let res: { kind: 'elements' | 'slides'; payload: EigendeckClip; missing: number; preamble: string | null; sameDeck: boolean } | null;
+  let res: PasteResult | null;
   try {
     res = await invoke('clip_paste', { pasteIdentity: getPasteIdentity() });
   } catch (e) {
@@ -157,8 +157,18 @@ export async function pasteFromClipboard(): Promise<boolean> {
     return false;
   }
   if (!res) return false;
+  await installPasted(res);
+  return true;
+}
+
+/** What Rust hands back for a paste or a slide drop (clipcmd::PasteResult). */
+export type PasteResult = { kind: 'elements' | 'slides'; payload: EigendeckClip; missing: number; preamble: string | null; sameDeck: boolean };
+
+/** Install a pasted or dropped copy: the elements or slides, then a note about
+ *  assets that couldn't come along, and the source deck's math macros. */
+export async function installPasted(res: PasteResult, opts: { slideAt?: number } = {}): Promise<void> {
   const { pasteInternalClip } = await import('./pasteClip');
-  pasteInternalClip(res.payload);
+  pasteInternalClip(res.payload, opts);
   offerMacros(res.preamble, res.payload);
   if (res.missing > 0) {
     showToast({
@@ -168,7 +178,6 @@ export async function pasteFromClipboard(): Promise<boolean> {
         : `${res.missing} images or files couldn’t be brought over, because the deck they came from is no longer available.`,
     });
   }
-  return true;
 }
 
 /** Offer the source deck's math macros that the pasted math needs (Task 3.5). */

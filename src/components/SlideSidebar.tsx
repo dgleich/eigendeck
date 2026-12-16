@@ -4,6 +4,8 @@ import { getSlideNumber, isGroupChild } from '../types/presentation';
 import type { MenuEntry } from './ContextMenu';
 import { SlideThumbnail } from './SlideThumbnail';
 import { askConfirm } from '../lib/confirmDialog';
+import { listenHere } from '../lib/windowLabels';
+import { dropIndexAt, outsideWindow, hoverOutside, endOutside, dropOutside, takeDrop } from '../lib/slideDrag';
 
 const THUMB_WIDTH = 166;
 
@@ -26,8 +28,29 @@ export function SlideSidebar() {
   const [dragging, setDragging] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
   const [copying, setCopying] = useState(false);
+  // A slide dragged here from another deck window: where it would land (#217).
+  const [externalDrop, setExternalDrop] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const startY = useRef(0);
+  // This window's drag has left the window: it now goes to another deck window.
+  const outside = useRef(false);
+  const lastHover = useRef(0);
+
+  // Another deck window's slide drag, passed on by Rust (slidedrag.rs): show the
+  // drop point while it hovers, and take the slide where it is released.
+  useEffect(() => {
+    const at = (p: { x: number; y: number }) => (containerRef.current ? dropIndexAt(containerRef.current, p.x, p.y) : null);
+    const uns = [
+      listenHere<{ x: number; y: number }>('slide-drag:hover', (e) => setExternalDrop(at(e.payload))),
+      listenHere('slide-drag:leave', () => setExternalDrop(null)),
+      listenHere<{ x: number; y: number; dropId: number | null }>('slide-drag:drop', (e) => {
+        setExternalDrop(null);
+        const index = at(e.payload);
+        if (index !== null && e.payload.dropId !== null) void takeDrop(e.payload.dropId, index);
+      }),
+    ];
+    return () => { uns.forEach((un) => un.then((fn) => fn())); };
+  }, []);
 
   // Scroll the active slide into view when currentSlideIndex changes — and, if the
   // sidebar already holds keyboard focus (e.g. arrow-key slide nav), move focus to
@@ -50,6 +73,15 @@ export function SlideSidebar() {
     (e: React.PointerEvent) => {
       if (dragging === null) return;
       setCopying(copyModifier(e));
+      // Outside the window, the drag is headed for another deck window.
+      if (outsideWindow(e)) {
+        outside.current = true;
+        setDropTarget(null);
+        const now = performance.now();
+        if (now - lastHover.current > 50) { lastHover.current = now; hoverOutside(e.screenX, e.screenY); }
+        return;
+      }
+      if (outside.current) { outside.current = false; endOutside(); }
       const thumbs = containerRef.current?.querySelectorAll('.slide-thumbnail');
       if (!thumbs) return;
       let found = false;
@@ -65,7 +97,11 @@ export function SlideSidebar() {
   );
 
   const handleContainerPointerUp = useCallback((e: React.PointerEvent) => {
-    if (dragging !== null && dropTarget !== null && dragging !== dropTarget) {
+    if (dragging !== null && outside.current) {
+      // Released outside the window: a copy for the deck window there, if any.
+      outside.current = false;
+      void dropOutside(dragging, e.screenX, e.screenY);
+    } else if (dragging !== null && dropTarget !== null && dragging !== dropTarget) {
       // The modifier counts at the drop, as in Finder and Keynote.
       if (copyModifier(e)) copySlide(dragging, dropTarget);
       else moveSlide(dragging, dropTarget);
@@ -80,7 +116,7 @@ export function SlideSidebar() {
   return (
     <div className="sidebar">
       <div
-        className={`sidebar-slides${dragging !== null ? ' is-dragging' : ''}${dragging !== null && copying ? ' is-copying' : ''}`}
+        className={`sidebar-slides${dragging !== null ? ' is-dragging' : ''}${dragging !== null && copying ? ' is-copying' : ''}${externalDrop !== null && externalDrop >= presentation.slides.length ? ' drop-at-end' : ''}`}
         ref={containerRef}
         onPointerMove={handleContainerPointerMove}
         onPointerUp={handleContainerPointerUp}
@@ -92,7 +128,7 @@ export function SlideSidebar() {
           return (
           <div
             key={slide.id}
-            className={`slide-thumbnail${index === currentSlideIndex ? ' active' : ''}${dropTarget === index ? ' drag-over' : ''}${dragging === index ? ' dragging' : ''}${child ? ' group-child' : ''}${slide.groupId ? ' in-group' : ''}`}
+            className={`slide-thumbnail${index === currentSlideIndex ? ' active' : ''}${dropTarget === index ? ' drag-over' : ''}${externalDrop === index ? ' drop-before' : ''}${dragging === index ? ' dragging' : ''}${child ? ' group-child' : ''}${slide.groupId ? ' in-group' : ''}`}
             // Focusable so the slide can be deleted from the keyboard (and so the
             // sidebar is the keydown target — Backspace deletes the focused slide
             // instead of triggering the webview's history-back). a11y: keyboard nav.
@@ -136,6 +172,9 @@ export function SlideSidebar() {
             }}
             onPointerDown={(e) => {
               if (e.button !== 0 || (e.target as HTMLElement).closest('.slide-actions')) return;
+              // Keep the pointer for the whole drag, even outside the window, so a
+              // drag can end in another deck window.
+              try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not a live pointer */ }
               startY.current = e.clientY;
               const idx = index;
               const onMove = (me: PointerEvent) => { if (Math.abs(me.clientY - startY.current) > 8) setDragging(idx); };

@@ -64,8 +64,9 @@ interface PresentationState {
   /** Paste a COPIED slide (from the clipboard's slide flavor) as a new,
    *  INDEPENDENT slide after the current slide/build group: fresh slide + element
    *  ids, no sync/link, no group membership. (⌘V of a slide clip — distinct from
-   *  ⌘D duplicate, which links for builds.) */
-  pasteSlide: (slide: unknown) => void;
+   *  ⌘D duplicate, which links for builds.) A slide dropped from another deck
+   *  goes in at `at` instead, but never inside a build. */
+  pasteSlide: (slide: unknown, at?: number) => void;
   /** Option-drag in the slide list: an independent copy of slide `from`, landing
    *  where a move to `to` would put it (never inside a build), then selected. */
   copySlide: (from: number, to: number) => void;
@@ -403,14 +404,15 @@ export const usePresentationStore = create<PresentationState>()(
           };
         }),
 
-      pasteSlide: (slideJson) =>
+      pasteSlide: (slideJson, at) =>
         set((state) => {
           if (!slideJson || typeof slideJson !== 'object' || !Array.isArray((slideJson as Slide).elements)) {
             return state;
           }
           const slides = [...state.presentation.slides];
-          // Insert after the current slide (never inside a build).
-          const insertAt = outsideBuild(slides, state.currentSlideIndex + 1);
+          // Insert after the current slide, or at the drop point (never inside a build).
+          const want = at === undefined ? state.currentSlideIndex + 1 : Math.max(0, Math.min(at, slides.length));
+          const insertAt = outsideBuild(slides, want);
           slides.splice(insertAt, 0, independentSlideCopy(slideJson as Slide));
           return {
             presentation: { ...state.presentation, slides },

@@ -362,6 +362,14 @@ body.window-inactive .welcome-root {
   cursor: grabbing !important;
 }
 
+/* A slide dragged in from another deck window lands here (#217) */
+.slide-thumbnail.drop-before {
+  box-shadow: 0 -4px 0 #3b82f6;
+}
+.sidebar-slides.drop-at-end {
+  box-shadow: inset 0 -4px 0 #3b82f6;
+}
+
 /* Option-drag (Ctrl-drag off macOS) copies the slide (#217) */
 .sidebar-slides.is-dragging.is-copying * {
   cursor: copy !important;
