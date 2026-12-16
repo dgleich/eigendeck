@@ -53,10 +53,10 @@ fn read_system_image() -> Result<Option<Vec<u8>>, String> {
 pub(crate) fn to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let mut out = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     Ok(out.into_inner())
 }
-
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod read_image_tests {
@@ -86,7 +86,11 @@ mod read_image_tests {
             _ => return, // backend couldn't serve the read-back here — skip
         };
         let decoded = image::load_from_memory(&png).expect("output must be valid PNG");
-        assert_eq!((decoded.width(), decoded.height()), (5, 3), "PNG must match the clipboard image dims");
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (5, 3),
+            "PNG must match the clipboard image dims"
+        );
     }
 }
 
