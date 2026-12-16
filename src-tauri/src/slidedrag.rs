@@ -16,7 +16,6 @@ use crate::decks::{self, DeckKey};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager};
@@ -36,10 +35,25 @@ impl Rect {
     }
 }
 
-/// The deck window under a screen point, never the source. Of overlapping
-/// windows, the one most recently in front wins.
-pub fn window_at(x: f64, y: f64, windows: &[(String, Rect)], source: &str, front_first: &[String]) -> Option<(String, Rect)> {
-    let hits: Vec<&(String, Rect)> = windows.iter().filter(|(l, r)| l != source && r.contains(x, y)).collect();
+/// The deck window under a screen point, never the source. The source window is in
+/// front while it is dragged from, so a point on its own frame (title bar, toolbar,
+/// border) hides whatever is behind it. Of overlapping windows, the one most
+/// recently in front wins.
+pub fn window_at(
+    x: f64,
+    y: f64,
+    windows: &[(String, Rect)],
+    source: &str,
+    source_frame: Option<Rect>,
+    front_first: &[String],
+) -> Option<(String, Rect)> {
+    if source_frame.is_some_and(|f| f.contains(x, y)) {
+        return None;
+    }
+    let hits: Vec<&(String, Rect)> = windows
+        .iter()
+        .filter(|(l, r)| l != source && r.contains(x, y))
+        .collect();
     front_first
         .iter()
         .find_map(|f| hits.iter().find(|(l, _)| l == f))
@@ -58,15 +72,35 @@ pub struct DragPoint {
 }
 
 /// Build a drag's copy of `payload` from `source`, as Copy would.
-pub fn pack(source: &DeckKey, payload: Value, element_ids: Vec<String>, from: ClipSource, preamble: Option<String>) -> Result<MemoryBoard, String> {
+pub fn pack(
+    source: &DeckKey,
+    payload: Value,
+    element_ids: Vec<String>,
+    from: ClipSource,
+    preamble: Option<String>,
+) -> Result<MemoryBoard, String> {
     let board = MemoryBoard::default();
-    let req = CopyRequest { kind: ClipKind::Slides, payload, element_ids, source: from, preamble, picture: None, plain: None, html: None };
+    let req = CopyRequest {
+        kind: ClipKind::Slides,
+        payload,
+        element_ids,
+        source: from,
+        preamble,
+        picture: None,
+        plain: None,
+        html: None,
+    };
     clipcmd::copy_core(&board, source, req, vec![])?;
     Ok(board)
 }
 
 /// Take a drag's copy into `target`, as Paste would.
-pub fn unpack(board: &MemoryBoard, target: &DeckKey, paste_identity: &str, source: &DeckKey) -> Result<Option<PasteResult>, String> {
+pub fn unpack(
+    board: &MemoryBoard,
+    target: &DeckKey,
+    paste_identity: &str,
+    source: &DeckKey,
+) -> Result<Option<PasteResult>, String> {
     clipcmd::paste_core(board, target, paste_identity, |_| Some(source.clone()))
 }
 
@@ -75,26 +109,66 @@ struct Pending {
     board: MemoryBoard,
 }
 
-static DROPS: Lazy<Mutex<HashMap<u64, Pending>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// The latest drop, until its window takes it. A newer drop replaces it, so a drop
+/// the target turns down (released over its canvas) holds no memory for long.
+static DROP: Lazy<Mutex<Option<(u64, Pending)>>> = Lazy::new(|| Mutex::new(None));
 static NEXT_DROP: AtomicU64 = AtomicU64::new(1);
 /// The window currently showing a drop point.
 static HOVER: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 
+/// The deck windows a drop can reach: shown and not minimized.
 fn deck_windows(app: &tauri::AppHandle) -> Vec<(String, Rect)> {
     app.webview_windows()
         .into_iter()
-        .filter(|(l, _)| decks::is_deck_label(l))
+        .filter(|(l, w)| {
+            decks::is_deck_label(l)
+                && w.is_visible().unwrap_or(false)
+                && !w.is_minimized().unwrap_or(true)
+        })
         .filter_map(|(l, w)| {
             let s = w.scale_factor().ok()?;
             let p = w.inner_position().ok()?.to_logical::<f64>(s);
             let z = w.inner_size().ok()?.to_logical::<f64>(s);
-            Some((l, Rect { x: p.x, y: p.y, w: z.width, h: z.height }))
+            Some((
+                l,
+                Rect {
+                    x: p.x,
+                    y: p.y,
+                    w: z.width,
+                    h: z.height,
+                },
+            ))
         })
         .collect()
 }
 
-fn target_at(app: &tauri::AppHandle, source: &str, x: f64, y: f64) -> Option<(String, Rect)> {
-    window_at(x, y, &deck_windows(app), source, &crate::deckwindows::focus_order())
+/// A window's whole frame on screen, in logical pixels.
+fn frame_of(w: &tauri::WebviewWindow) -> Option<Rect> {
+    let s = w.scale_factor().ok()?;
+    let p = w.outer_position().ok()?.to_logical::<f64>(s);
+    let z = w.outer_size().ok()?.to_logical::<f64>(s);
+    Some(Rect {
+        x: p.x,
+        y: p.y,
+        w: z.width,
+        h: z.height,
+    })
+}
+
+fn target_at(
+    app: &tauri::AppHandle,
+    source: &tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+) -> Option<(String, Rect)> {
+    window_at(
+        x,
+        y,
+        &deck_windows(app),
+        source.label(),
+        frame_of(source),
+        &crate::deckwindows::focus_order(),
+    )
 }
 
 /// Tell the window showing a drop point, if it is not `keep`, to stop showing it.
@@ -112,11 +186,24 @@ fn leave_hover(app: &tauri::AppHandle, keep: Option<&str>) {
 /// pixels): the deck window under it shows where the slides would land. Returns
 /// that window's label.
 #[tauri::command]
-pub fn slide_drag_hover(app: tauri::AppHandle, window: tauri::WebviewWindow, screen_x: f64, screen_y: f64) -> Option<String> {
-    let target = target_at(&app, window.label(), screen_x, screen_y);
+pub fn slide_drag_hover(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    screen_x: f64,
+    screen_y: f64,
+) -> Option<String> {
+    let target = target_at(&app, &window, screen_x, screen_y);
     leave_hover(&app, target.as_ref().map(|(l, _)| l.as_str()));
     let (label, r) = target?;
-    let _ = app.emit_to(label.as_str(), "slide-drag:hover", DragPoint { x: screen_x - r.x, y: screen_y - r.y, drop_id: None });
+    let _ = app.emit_to(
+        label.as_str(),
+        "slide-drag:hover",
+        DragPoint {
+            x: screen_x - r.x,
+            y: screen_y - r.y,
+            drop_id: None,
+        },
+    );
     Some(label)
 }
 
@@ -142,27 +229,71 @@ pub struct DropRequest {
 /// deck window is there, the copy is packed and that window is told to take it.
 /// True when a window took the drop.
 #[tauri::command]
-pub async fn slide_drag_drop(app: tauri::AppHandle, window: tauri::WebviewWindow, request: DropRequest) -> Result<bool, String> {
+pub async fn slide_drag_drop(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: DropRequest,
+) -> Result<bool, String> {
     leave_hover(&app, None);
-    let DropRequest { screen_x, screen_y, payload, element_ids, source, preamble } = request;
-    let Some((label, r)) = target_at(&app, window.label(), screen_x, screen_y) else { return Ok(false) };
+    let DropRequest {
+        screen_x,
+        screen_y,
+        payload,
+        element_ids,
+        source,
+        preamble,
+    } = request;
+    let Some((label, r)) = target_at(&app, &window, screen_x, screen_y) else {
+        return Ok(false);
+    };
     let from = decks::deck_of(&window)?;
     let board = pack(&from, payload, element_ids, source, preamble)?;
     let id = NEXT_DROP.fetch_add(1, Ordering::Relaxed);
-    DROPS.lock().unwrap().insert(id, Pending { source: from, board });
-    if let Some(w) = app.get_webview_window(&label) {
-        let _ = w.set_focus();
-    }
-    let _ = app.emit_to(label.as_str(), "slide-drag:drop", DragPoint { x: screen_x - r.x, y: screen_y - r.y, drop_id: Some(id) });
+    *DROP.lock().unwrap() = Some((
+        id,
+        Pending {
+            source: from,
+            board,
+        },
+    ));
+    let _ = app.emit_to(
+        label.as_str(),
+        "slide-drag:drop",
+        DragPoint {
+            x: screen_x - r.x,
+            y: screen_y - r.y,
+            drop_id: Some(id),
+        },
+    );
     Ok(true)
 }
 
 /// The target window takes a drop: its slides, with their assets brought into
 /// this deck. None when the drop is gone or holds nothing this version can read.
 #[tauri::command]
-pub async fn slide_drag_take(window: tauri::WebviewWindow, drop_id: u64, paste_identity: String) -> Result<Option<PasteResult>, String> {
-    let Some(p) = DROPS.lock().unwrap().remove(&drop_id) else { return Ok(None) };
-    unpack(&p.board, &decks::deck_of(&window)?, &paste_identity, &p.source)
+pub async fn slide_drag_take(
+    window: tauri::WebviewWindow,
+    drop_id: u64,
+    paste_identity: String,
+) -> Result<Option<PasteResult>, String> {
+    let p = {
+        let mut slot = DROP.lock().unwrap();
+        match slot.take() {
+            Some((id, p)) if id == drop_id => p,
+            other => {
+                *slot = other;
+                return Ok(None);
+            }
+        }
+    };
+    // The slides landed here: bring this deck to the front.
+    let _ = window.set_focus();
+    unpack(
+        &p.board,
+        &decks::deck_of(&window)?,
+        &paste_identity,
+        &p.source,
+    )
 }
 
 #[cfg(test)]
@@ -174,16 +305,31 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nimage";
 
     fn rect(x: f64, y: f64) -> Rect {
-        Rect { x, y, w: 100.0, h: 100.0 }
+        Rect {
+            x,
+            y,
+            w: 100.0,
+            h: 100.0,
+        }
     }
 
     #[test]
     fn the_target_is_the_deck_window_under_the_point_never_the_source() {
-        let wins = vec![("main".to_string(), rect(0.0, 0.0)), ("deck-b".to_string(), rect(200.0, 0.0))];
-        assert_eq!(window_at(250.0, 50.0, &wins, "main", &[]).map(|w| w.0), Some("deck-b".into()));
-        assert_eq!(window_at(50.0, 50.0, &wins, "main", &[]), None);
-        assert_eq!(window_at(150.0, 50.0, &wins, "main", &[]), None);
-        assert_eq!(window_at(300.0, 50.0, &wins, "main", &[]), None, "the right edge is outside");
+        let wins = vec![
+            ("main".to_string(), rect(0.0, 0.0)),
+            ("deck-b".to_string(), rect(200.0, 0.0)),
+        ];
+        assert_eq!(
+            window_at(250.0, 50.0, &wins, "main", None, &[]).map(|w| w.0),
+            Some("deck-b".into())
+        );
+        assert_eq!(window_at(50.0, 50.0, &wins, "main", None, &[]), None);
+        assert_eq!(window_at(150.0, 50.0, &wins, "main", None, &[]), None);
+        assert_eq!(
+            window_at(300.0, 50.0, &wins, "main", None, &[]),
+            None,
+            "the right edge is outside"
+        );
     }
 
     #[test]
@@ -193,10 +339,48 @@ mod tests {
             ("deck-b".to_string(), rect(50.0, 0.0)),
             ("deck-c".to_string(), rect(60.0, 0.0)),
         ];
-        let front = ["main".to_string(), "deck-c".to_string(), "deck-b".to_string()];
-        assert_eq!(window_at(120.0, 50.0, &wins, "main", &front).map(|w| w.0), Some("deck-c".into()));
-        let front = ["main".to_string(), "deck-b".to_string(), "deck-c".to_string()];
-        assert_eq!(window_at(120.0, 50.0, &wins, "main", &front).map(|w| w.0), Some("deck-b".into()));
+        let front = [
+            "main".to_string(),
+            "deck-c".to_string(),
+            "deck-b".to_string(),
+        ];
+        assert_eq!(
+            window_at(120.0, 50.0, &wins, "main", None, &front).map(|w| w.0),
+            Some("deck-c".into())
+        );
+        let front = [
+            "main".to_string(),
+            "deck-b".to_string(),
+            "deck-c".to_string(),
+        ];
+        assert_eq!(
+            window_at(120.0, 50.0, &wins, "main", None, &front).map(|w| w.0),
+            Some("deck-b".into())
+        );
+    }
+
+    #[test]
+    fn the_source_window_s_own_frame_hides_the_windows_behind_it() {
+        // B opened 30 to the right and below A, so A's content sits behind B's title bar.
+        let wins = vec![
+            ("main".to_string(), rect(0.0, 0.0)),
+            ("deck-b".to_string(), rect(30.0, 60.0)),
+        ];
+        let b_frame = Rect {
+            x: 30.0,
+            y: 30.0,
+            w: 100.0,
+            h: 130.0,
+        };
+        assert_eq!(
+            window_at(60.0, 40.0, &wins, "deck-b", Some(b_frame), &[]),
+            None,
+            "over B's title bar"
+        );
+        assert_eq!(
+            window_at(10.0, 40.0, &wins, "deck-b", Some(b_frame), &[]).map(|w| w.0),
+            Some("main".into())
+        );
     }
 
     fn deck(name: &str, token: &str, with_asset: bool) -> DeckKey {
@@ -208,14 +392,26 @@ mod tests {
         } else {
             json!([])
         };
-        storage::db_import_json_in(&d, json!({
-            "title": name, "config": { "deckToken": token },
-            "slides": [{ "id": "s1", "elements": [] }], "assets": assets,
-        }).to_string()).unwrap();
+        storage::db_import_json_in(
+            &d,
+            json!({
+                "title": name, "config": { "deckToken": token },
+                "slides": [{ "id": "s1", "elements": [] }], "assets": assets,
+            })
+            .to_string(),
+        )
+        .unwrap();
         d
     }
     fn assets(d: &DeckKey) -> i64 {
-        storage::with_deck(d, |c| c.query_row("SELECT COUNT(*) FROM assets WHERE valid_to IS NULL", [], |r| r.get(0))).unwrap()
+        storage::with_deck(d, |c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM assets WHERE valid_to IS NULL",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
     }
 
     #[test]
@@ -224,14 +420,28 @@ mod tests {
         let b = deck("dst", "tok-b", false);
         let payload = json!({ "v": 1, "kind": "slide",
             "slide": { "id": "s1", "elements": [{ "id": "i1", "type": "image", "assetId": "a1" }] } });
-        let from = ClipSource { deck_token: Some("tok-a".into()), path: None, paste_identity: Some("id-a".into()) };
+        let from = ClipSource {
+            deck_token: Some("tok-a".into()),
+            path: None,
+            paste_identity: Some("id-a".into()),
+        };
         let board = pack(&a, payload, vec!["i1".into()], from, None).unwrap();
         let r = unpack(&board, &b, "id-b", &a).unwrap().unwrap();
         assert_eq!(r.kind, ClipKind::Slides);
         assert!(!r.same_deck);
         assert_eq!((r.missing, assets(&b)), (0, 1));
-        let id = r.payload["slide"]["elements"][0]["assetId"].as_str().unwrap().to_string();
-        let stored: String = storage::with_deck(&b, |c| c.query_row("SELECT asset_id FROM assets WHERE valid_to IS NULL", [], |r| r.get(0))).unwrap();
+        let id = r.payload["slide"]["elements"][0]["assetId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let stored: String = storage::with_deck(&b, |c| {
+            c.query_row(
+                "SELECT asset_id FROM assets WHERE valid_to IS NULL",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
         assert_eq!(id, stored);
         // Dropping the same slides again stores nothing new.
         let again = pack(&a, json!({ "v": 1, "kind": "slide", "slide": { "id": "s1", "elements": [{ "id": "i1", "type": "image", "assetId": "a1" }] } }),

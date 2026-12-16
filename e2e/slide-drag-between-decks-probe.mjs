@@ -61,8 +61,19 @@ async function dragOutOfA(to, { release = true } = {}) {
   if (release) await exec(sid, ev('pointerup', 'window.__dragT', { clientX: -40, clientY: 50, screenX: to.x, screenY: to.y }) + 'return 1;');
 }
 
-// Where B's first thumbnail is, then hover there from A.
+// Put B beside A, clear of A's frame, as a user would to drag between them: A's
+// frame hides any window behind it from a drop.
 await switchTo(sid, hB);
+await execA(sid, `const done = arguments[arguments.length - 1];
+  (async () => { const T = window.__TAURI_INTERNALS__, label = T.metadata.currentWindow.label;
+    const s = await T.invoke('plugin:window|scale_factor', { label: 'main' });
+    const p = await T.invoke('plugin:window|outer_position', { label: 'main' });
+    const z = await T.invoke('plugin:window|outer_size', { label: 'main' });
+    await T.invoke('plugin:window|set_position', { label, value: { Logical: { x: (p.x + z.width) / s + 20, y: p.y / s } } });
+    done(true); })().catch((e) => done(String(e)));`);
+await sleep(500);
+
+// Where B's first thumbnail is, then hover there from A.
 const bAssets0 = await assetsHere();
 const bSlides0 = await slidesHere();
 const to = await pointInB(0);

@@ -22,7 +22,7 @@ const assetCount = async () => JSON.parse(await execA(sid, `const done = argumen
   window.__TAURI_INTERNALS__.invoke('db_export_json_with_assets').then((j) => done(JSON.stringify(JSON.parse(j).assets.length)), () => done('-1'));`));
 
 /** Drag thumbnail `from` onto thumbnail `to`, with the copy modifier held or not. */
-async function drag(from, to, copy) {
+async function drag(from, to, copy, { beside = false } = {}) {
   const r = await exec(sid, `
     const thumbs = document.querySelectorAll('.sidebar-slides .slide-thumbnail');
     const list = document.querySelector('.sidebar-slides');
@@ -31,7 +31,7 @@ async function drag(from, to, copy) {
     const mods = { altKey: ${copy}, ctrlKey: ${copy}, bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true };
     thumbs[${from}].dispatchEvent(new PointerEvent('pointerdown', { ...mods, clientX: x, clientY: y0 }));
     window.dispatchEvent(new PointerEvent('pointermove', { ...mods, clientX: x, clientY: y0 + 20 }));
-    return { x, y1 };`);
+    return { x: ${beside} ? list.getBoundingClientRect().right + 200 : x, y1 };`);
   await sleep(150); // let the drag state render
   await exec(sid, `const list = document.querySelector('.sidebar-slides');
     const mods = { altKey: ${copy}, ctrlKey: ${copy}, bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true, clientX: ${r.x}, clientY: ${r.y1} };
@@ -65,6 +65,12 @@ const s2 = await slides();
 if (s2.map(label).join() !== 'IMG,SLIDE-D,SLIDE-B,SLIDE-C,IMG') fail(`plain drag gave ${s2.map(label)}`);
 if (s2.length !== s1.length) fail('a plain drag changed the slide count');
 console.log('  ✓ a plain drag still reorders (CP-47)');
+
+// Released beside the list, over the canvas, a drag does nothing.
+await drag(0, 2, false, { beside: true });
+const s3 = await slides();
+if (s3.map(label).join() !== s2.map(label).join()) fail(`a drag released over the canvas changed the slides: ${s3.map(label)}`);
+console.log('  ✓ a drag released over the canvas does nothing');
 
 await quit(sid);
 console.log('SLIDE_DRAG_PASS');

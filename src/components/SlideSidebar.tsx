@@ -82,6 +82,10 @@ export function SlideSidebar() {
         return;
       }
       if (outside.current) { outside.current = false; endOutside(); }
+      // The list keeps the pointer for the whole drag, so leaving it sideways (over
+      // the canvas) no longer ends the drag: it only means there is no drop point.
+      const box = containerRef.current?.getBoundingClientRect();
+      if (box && (e.clientX < box.left || e.clientX > box.right)) { setDropTarget(null); return; }
       const thumbs = containerRef.current?.querySelectorAll('.slide-thumbnail');
       if (!thumbs) return;
       let found = false;
@@ -95,6 +99,12 @@ export function SlideSidebar() {
     },
     [dragging]
   );
+
+  // The system took the pointer away (or the capture ended): drop nothing.
+  const cancelDrag = useCallback(() => {
+    if (outside.current) { outside.current = false; endOutside(); }
+    setDragging(null); setDropTarget(null); setCopying(false);
+  }, []);
 
   const handleContainerPointerUp = useCallback((e: React.PointerEvent) => {
     if (dragging !== null && outside.current) {
@@ -121,6 +131,8 @@ export function SlideSidebar() {
         onPointerMove={handleContainerPointerMove}
         onPointerUp={handleContainerPointerUp}
         onPointerLeave={() => { if (dragging !== null) { setDragging(null); setDropTarget(null); setCopying(false); } }}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
       >
         {presentation.slides.map((slide, index) => {
           const child = isGroupChild(presentation.slides, index);

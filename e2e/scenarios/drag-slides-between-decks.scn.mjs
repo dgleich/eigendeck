@@ -19,6 +19,16 @@ export async function run(ctx) {
     els: s.elements.map((e) => ({ id: e.id, type: e.type, assetId: e.assetId || null })) }));`);
   const assets = (label) => ctx.eval(label, 'return JSON.parse(await window.__TAURI_INTERNALS__.invoke("db_export_json_with_assets")).assets.map((a) => a.assetId);');
 
+  // Put B beside A, clear of A's frame, as a user would to drag between them: A's
+  // frame hides any window behind it from a drop.
+  await ctx.eval(b, `const T = window.__TAURI_INTERNALS__, label = T.metadata.currentWindow.label;
+    const s = await T.invoke('plugin:window|scale_factor', { label: 'main' });
+    const p = await T.invoke('plugin:window|outer_position', { label: 'main' });
+    const z = await T.invoke('plugin:window|outer_size', { label: 'main' });
+    await T.invoke('plugin:window|set_position', { label, value: { Logical: { x: (p.x + z.width) / s + 20, y: p.y / s } } });
+    return true;`);
+  await ctx.sleep(500);
+
   // Where B's first thumbnail is on screen.
   const to = await ctx.eval(b, `const T = window.__TAURI_INTERNALS__, label = T.metadata.currentWindow.label;
     const s = await T.invoke('plugin:window|scale_factor', { label });
