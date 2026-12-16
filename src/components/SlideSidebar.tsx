@@ -7,6 +7,10 @@ import { askConfirm } from '../lib/confirmDialog';
 
 const THUMB_WIDTH = 166;
 
+/** Option on macOS, Ctrl elsewhere: held at the drop, a slide drag copies (#217). */
+const copyModifier = (e: { altKey: boolean; ctrlKey: boolean }) =>
+  typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? e.altKey : e.ctrlKey;
+
 export function SlideSidebar() {
   const {
     presentation,
@@ -16,10 +20,12 @@ export function SlideSidebar() {
     deleteSlide,
     duplicateSlide,
     moveSlide,
+    copySlide,
   } = usePresentationStore();
 
   const [dragging, setDragging] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
+  const [copying, setCopying] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const startY = useRef(0);
 
@@ -43,6 +49,7 @@ export function SlideSidebar() {
   const handleContainerPointerMove = useCallback(
     (e: React.PointerEvent) => {
       if (dragging === null) return;
+      setCopying(copyModifier(e));
       const thumbs = containerRef.current?.querySelectorAll('.slide-thumbnail');
       if (!thumbs) return;
       let found = false;
@@ -57,23 +64,27 @@ export function SlideSidebar() {
     [dragging]
   );
 
-  const handleContainerPointerUp = useCallback(() => {
-    if (dragging !== null && dropTarget !== null && dragging !== dropTarget) moveSlide(dragging, dropTarget);
+  const handleContainerPointerUp = useCallback((e: React.PointerEvent) => {
+    if (dragging !== null && dropTarget !== null && dragging !== dropTarget) {
+      // The modifier counts at the drop, as in Finder and Keynote.
+      if (copyModifier(e)) copySlide(dragging, dropTarget);
+      else moveSlide(dragging, dropTarget);
+    }
     if (dragging !== null) {
       // Clear any text selection that happened during drag
       window.getSelection()?.removeAllRanges();
     }
-    setDragging(null); setDropTarget(null);
-  }, [dragging, dropTarget, moveSlide]);
+    setDragging(null); setDropTarget(null); setCopying(false);
+  }, [dragging, dropTarget, moveSlide, copySlide]);
 
   return (
     <div className="sidebar">
       <div
-        className={`sidebar-slides${dragging !== null ? ' is-dragging' : ''}`}
+        className={`sidebar-slides${dragging !== null ? ' is-dragging' : ''}${dragging !== null && copying ? ' is-copying' : ''}`}
         ref={containerRef}
         onPointerMove={handleContainerPointerMove}
         onPointerUp={handleContainerPointerUp}
-        onPointerLeave={() => { if (dragging !== null) { setDragging(null); setDropTarget(null); } }}
+        onPointerLeave={() => { if (dragging !== null) { setDragging(null); setDropTarget(null); setCopying(false); } }}
       >
         {presentation.slides.map((slide, index) => {
           const child = isGroupChild(presentation.slides, index);

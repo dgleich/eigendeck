@@ -362,6 +362,11 @@ body.window-inactive .welcome-root {
   cursor: grabbing !important;
 }
 
+/* Option-drag (Ctrl-drag off macOS) copies the slide (#217) */
+.sidebar-slides.is-dragging.is-copying * {
+  cursor: copy !important;
+}
+
 .slide-number {
   display: block;
   font-size: 10px;

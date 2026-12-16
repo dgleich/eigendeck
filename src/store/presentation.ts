@@ -66,6 +66,9 @@ interface PresentationState {
    *  ids, no sync/link, no group membership. (⌘V of a slide clip — distinct from
    *  ⌘D duplicate, which links for builds.) */
   pasteSlide: (slide: unknown) => void;
+  /** Option-drag in the slide list: an independent copy of slide `from`, landing
+   *  where a move to `to` would put it (never inside a build), then selected. */
+  copySlide: (from: number, to: number) => void;
   moveSlide: (from: number, to: number) => void;
   updateSlide: (index: number, changes: Partial<Slide>) => void;
   groupSlides: (indices: number[]) => void;
@@ -215,6 +218,31 @@ export function createSeededPresentation(): Presentation {
     }
   } catch { /* ignore */ }
   return pres;
+}
+
+/** An INDEPENDENT copy of a slide: fresh slide and element ids, no sync or link
+ *  (a paste is its own thing, not a build step; that's Cmd+D), no build. Asset ids
+ *  are kept: they resolve in this deck, and a paste from another deck has already
+ *  had its assets brought in by Rust (clip_paste, #217). */
+function independentSlideCopy(src: Slide): Slide {
+  return {
+    ...JSON.parse(JSON.stringify(src)),
+    id: crypto.randomUUID(),
+    groupId: undefined,
+    elements: (src.elements || []).map((el) => ({
+      ...JSON.parse(JSON.stringify(el)),
+      id: crypto.randomUUID(),
+      linkId: undefined, syncId: undefined, _linkId: undefined, _syncId: undefined,
+    })),
+  };
+}
+
+/** Move an insertion index past the end of a build it would split. */
+function outsideBuild(slides: readonly Slide[], at: number): number {
+  const g = slides[at - 1]?.groupId;
+  if (!g) return at;
+  while (at < slides.length && slides[at].groupId === g) at++;
+  return at;
 }
 
 // Undo debounce helpers must be declared BEFORE the store creation:
@@ -380,31 +408,26 @@ export const usePresentationStore = create<PresentationState>()(
           if (!slideJson || typeof slideJson !== 'object' || !Array.isArray((slideJson as Slide).elements)) {
             return state;
           }
-          const src = slideJson as Slide;
           const slides = [...state.presentation.slides];
-          const cur = state.currentSlideIndex;
-          // Insert after the current slide, or after the end of the current build
-          // group (so a paste never splits a group).
-          let insertAt = cur + 1;
-          const curGroup = slides[cur]?.groupId;
-          if (curGroup) {
-            while (insertAt < slides.length && slides[insertAt].groupId === curGroup) insertAt++;
-          }
-          // INDEPENDENT copy: fresh slide + element ids, no sync/link (a paste is
-          // its own thing, not a build step — that's ⌘D), no group membership.
-          // assetIds are preserved (they resolve same-deck; cross-deck assets that
-          // aren't present come in broken — the clip carries JSON, not bytes; #167).
-          const copy: Slide = {
-            ...JSON.parse(JSON.stringify(src)),
-            id: crypto.randomUUID(),
-            groupId: undefined,
-            elements: (src.elements || []).map((el) => ({
-              ...JSON.parse(JSON.stringify(el)),
-              id: crypto.randomUUID(),
-              linkId: undefined, syncId: undefined, _linkId: undefined, _syncId: undefined,
-            })),
+          // Insert after the current slide (never inside a build).
+          const insertAt = outsideBuild(slides, state.currentSlideIndex + 1);
+          slides.splice(insertAt, 0, independentSlideCopy(slideJson as Slide));
+          return {
+            presentation: { ...state.presentation, slides },
+            currentSlideIndex: insertAt,
+            isDirty: true,
+            selectedObject: { type: 'slide' },
           };
-          slides.splice(insertAt, 0, copy);
+        }),
+
+      copySlide: (from, to) =>
+        set((state) => {
+          const slides = [...state.presentation.slides];
+          const src = slides[from];
+          if (!src || to < 0 || to >= slides.length) return state;
+          // Dragged down, the copy goes after the drop target; dragged up, before it.
+          const insertAt = outsideBuild(slides, to > from ? to + 1 : to);
+          slides.splice(insertAt, 0, independentSlideCopy(src));
           return {
             presentation: { ...state.presentation, slides },
             currentSlideIndex: insertAt,
