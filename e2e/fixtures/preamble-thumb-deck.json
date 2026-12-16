@@ -1,0 +1,43 @@
+{
+ "title": "Preamble thumbnails",
+ "theme": "white",
+ "config": {
+  "width": 1920,
+  "height": 1080,
+  "defaultTitleFont": "lato",
+  "defaultBodyFont": "lato",
+  "textSizes": {
+   "footnote": 24,
+   "note": 32,
+   "body": 48,
+   "title": 62,
+   "hype": 48
+  },
+  "mathPreamble": ""
+ },
+ "slides": [
+  {
+   "id": "s0",
+   "notes": "",
+   "elements": [
+    {
+     "id": "m0",
+     "type": "text",
+     "preset": "title",
+     "html": "<div>MATHMARK $\\R^n$</div>",
+     "position": {
+      "x": 100,
+      "y": 100,
+      "width": 1200,
+      "height": 200
+     }
+    }
+   ]
+  },
+  {
+   "id": "s1",
+   "notes": "",
+   "elements": []
+  }
+ ]
+}

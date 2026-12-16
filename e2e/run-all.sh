@@ -129,6 +129,7 @@ MANIFEST=(
   "paste-slide-while-editing-probe.mjs|pwe.eigendeck||import_json $EXFIX/internal-paste-deck.json"   # native clipboard: a slide pasted while editing text, and undo back into the box
   "slide-drag-copy-probe.mjs|slidedrag.eigendeck||import_json $EXFIX/slide-drag-deck.json"   # Option-drag copies a slide; a plain drag reorders (CP-47)
   "slide-drag-between-decks-probe.mjs|slidedrag.eigendeck||import_json $EXFIX/slide-drag-deck.json; \"$CLI\" \$DECKDIR/b.eigendeck import json $EXFIX/caret-paste-deck.json >/dev/null"   # dragging a slide into another deck window brings its assets
+  "preamble-thumbnail-probe.mjs|pthumb.eigendeck||import_json $EXFIX/preamble-thumb-deck.json"   # #236 a preamble change re-renders the slide list thumbnails
   "testmcp-smoke-probe.mjs|imglink.eigendeck|EIGENDECK_TEST_MCP=47911:e2etoken-abcdef|import_json $EXFIX/image-link-deck.json"   # the debug-only test MCP server answers in the real app
   "paste-regression-probe.mjs|caret-paste.eigendeck|E2E_MODE=text|import_json $EXFIX/caret-paste-deck.json"   # native clipboard: pin paste at the caret (CP-36) and Cmd+Shift+V (CP-40)
   "styling-roundtrip.mjs|empty.eigendeck||$EMPTY"

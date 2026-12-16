@@ -190,7 +190,9 @@ export function TextElementSvg({
       if (!cancelled) setRenderedHtml(sourceHtml);
     });
     return () => { cancelled = true; };
-  }, [sourceHtml, mathBundleId]);
+    // The preamble too: adding macros (Settings, or a paste's offer) must re-render
+    // the math here, which draws thumbnails and present mode (#236).
+  }, [sourceHtml, mathBundleId, presentationConfig.mathPreamble]);
 
   const svgMarkup = buildTextElementSvgMarkup(element, renderedHtml, {
     fontFamily, fontSize, fontWeight, fontStyle, color, valign,
