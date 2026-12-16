@@ -17,7 +17,7 @@ import { join, resolve } from 'node:path';
 const require = createRequire(import.meta.url);
 
 const Database = require('better-sqlite3');
-const archiver = require('archiver');
+const { ZipArchive } = await import('archiver'); // archiver 8 is ESM-only
 const { createWriteStream } = await import('node:fs');
 const { pipeline } = await import('node:stream/promises');
 
@@ -290,7 +290,7 @@ const zipPath = join(tmpDir, 'test.eigendeck.zip');
 
 await timeAsync('Full save (create ZIP)', async () => {
   const output = createWriteStream(zipPath);
-  const archive = archiver('zip', { store: true }); // no compression for speed
+  const archive = new ZipArchive({ store: true }); // no compression for speed
   archive.pipe(output);
   archive.append(jsonStr, { name: 'presentation.json' });
   for (const [path, { data }] of assets) {
@@ -304,7 +304,7 @@ await timeAsync('Incremental save (rewrite ZIP)', async () => {
   presentation.slides[0].elements[0].html = 'Updated in ZIP ' + Date.now();
   const newJson = JSON.stringify(presentation, null, 2);
   const output = createWriteStream(zipPath);
-  const archive = archiver('zip', { store: true });
+  const archive = new ZipArchive({ store: true });
   archive.pipe(output);
   archive.append(newJson, { name: 'presentation.json' });
   for (const [path, { data }] of assets) {
