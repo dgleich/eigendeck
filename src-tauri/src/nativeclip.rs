@@ -28,8 +28,15 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 7] =
-        [Format::Envelope, Format::Assets, Format::Png, Format::Text, Format::Html, Format::Svg, Format::Pdf];
+    pub const ALL: [Format; 7] = [
+        Format::Envelope,
+        Format::Assets,
+        Format::Png,
+        Format::Text,
+        Format::Html,
+        Format::Svg,
+        Format::Pdf,
+    ];
 
     /// The platform's names for this format: the first is written (on Linux every
     /// name is offered), any of them is read.
@@ -53,7 +60,12 @@ impl Format {
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             Format::Png => &["image/png"],
             #[cfg(not(target_os = "macos"))]
-            Format::Text => &["UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING"],
+            Format::Text => &[
+                "UTF8_STRING",
+                "text/plain;charset=utf-8",
+                "text/plain",
+                "STRING",
+            ],
             #[cfg(target_os = "windows")]
             Format::Html => &["HTML Format"],
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -105,7 +117,8 @@ fn on_clipboard_thread<T: Send + 'static>(
             let _ = tx.send(f());
         })
         .map_err(|e| e.to_string())?;
-        rx.recv().map_err(|_| "the clipboard thread did not answer".to_string())?
+        rx.recv()
+            .map_err(|_| "the clipboard thread did not answer".to_string())?
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -130,7 +143,11 @@ mod platform {
         let mut targets = Vec::new();
         for (i, rep) in reps.iter().enumerate() {
             for name in rep.format.names() {
-                targets.push(gtk::TargetEntry::new(name, gtk::TargetFlags::empty(), i as u32));
+                targets.push(gtk::TargetEntry::new(
+                    name,
+                    gtk::TargetFlags::empty(),
+                    i as u32,
+                ));
             }
         }
         let data: Vec<Vec<u8>> = reps.iter().map(|r| r.data.clone()).collect();
@@ -209,14 +226,19 @@ mod platform {
     pub fn write_to(pb: &NSPasteboard, reps: &[Rep]) -> Result<(), String> {
         use objc2_foundation::{NSArray, NSData, NSString};
         pb.clearContents();
-        let types: Vec<objc2::rc::Retained<NSString>> =
-            reps.iter().map(|r| NSString::from_str(r.format.names()[0])).collect();
+        let types: Vec<objc2::rc::Retained<NSString>> = reps
+            .iter()
+            .map(|r| NSString::from_str(r.format.names()[0]))
+            .collect();
         let arr = NSArray::from_retained_slice(&types);
         // declareTypes_owner is unsafe in objc2 for its owner contract; None is safe.
         let _ = unsafe { pb.declareTypes_owner(&arr, None) };
         for (rep, ty) in reps.iter().zip(types.iter()) {
             if !pb.setData_forType(Some(&NSData::with_bytes(&rep.data)), ty) {
-                return Err(format!("could not put {} on the pasteboard", rep.format.names()[0]));
+                return Err(format!(
+                    "could not put {} on the pasteboard",
+                    rep.format.names()[0]
+                ));
             }
         }
         Ok(())
@@ -232,7 +254,9 @@ mod platform {
     }
 
     pub fn raw_from(pb: &NSPasteboard) -> Vec<String> {
-        pb.types().map(|arr| arr.iter().map(|t| t.to_string()).collect()).unwrap_or_default()
+        pb.types()
+            .map(|arr| arr.iter().map(|t| t.to_string()).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -298,10 +322,12 @@ mod platform {
         for rep in reps {
             if rep.format == Format::Text {
                 let text = String::from_utf8_lossy(&rep.data);
-                raw::set_string_with(&text, clipboard_win::options::NoClear).map_err(|e| e.to_string())?;
+                raw::set_string_with(&text, clipboard_win::options::NoClear)
+                    .map_err(|e| e.to_string())?;
             } else if rep.format == Format::Html {
                 let id = format_id(rep.format).ok_or("could not register a clipboard format")?;
-                raw::set_without_clear(id, &super::cf_html_wrap(&rep.data)).map_err(|e| e.to_string())?;
+                raw::set_without_clear(id, &super::cf_html_wrap(&rep.data))
+                    .map_err(|e| e.to_string())?;
             } else {
                 let id = format_id(rep.format).ok_or("could not register a clipboard format")?;
                 raw::set_without_clear(id, &rep.data).map_err(|e| e.to_string())?;
@@ -312,7 +338,9 @@ mod platform {
 
     pub fn read(format: Format) -> Result<Option<Vec<u8>>, String> {
         let _open = Clipboard::new_attempts(10).map_err(|e| e.to_string())?;
-        let Some(id) = format_id(format) else { return Ok(None) };
+        let Some(id) = format_id(format) else {
+            return Ok(None);
+        };
         if !raw::is_format_avail(id) {
             return Ok(None);
         }
@@ -342,7 +370,10 @@ mod platform {
     }
 
     pub fn raw_formats() -> Result<Vec<String>, String> {
-        Ok(formats()?.iter().map(|f| f.names()[0].to_string()).collect())
+        Ok(formats()?
+            .iter()
+            .map(|f| f.names()[0].to_string())
+            .collect())
     }
 }
 
@@ -352,11 +383,26 @@ mod tests {
 
     fn sample() -> Vec<Rep> {
         vec![
-            Rep { format: Format::Envelope, data: br#"{"v":1}"#.to_vec() },
-            Rep { format: Format::Assets, data: b"EDBLOB1\nbytes".to_vec() },
-            Rep { format: Format::Png, data: b"\x89PNG\r\n\x1a\npicture".to_vec() },
-            Rep { format: Format::Text, data: "Plain text, caf\u{e9}".as_bytes().to_vec() },
-            Rep { format: Format::Html, data: b"<b>hi</b>".to_vec() },
+            Rep {
+                format: Format::Envelope,
+                data: br#"{"v":1}"#.to_vec(),
+            },
+            Rep {
+                format: Format::Assets,
+                data: b"EDBLOB1\nbytes".to_vec(),
+            },
+            Rep {
+                format: Format::Png,
+                data: b"\x89PNG\r\n\x1a\npicture".to_vec(),
+            },
+            Rep {
+                format: Format::Text,
+                data: "Plain text, caf\u{e9}".as_bytes().to_vec(),
+            },
+            Rep {
+                format: Format::Html,
+                data: b"<b>hi</b>".to_vec(),
+            },
         ]
     }
 
@@ -373,18 +419,36 @@ mod tests {
         let reps = sample();
         platform::write(&reps).unwrap();
         let present = platform::formats().unwrap();
-        for f in [Format::Envelope, Format::Assets, Format::Png, Format::Text, Format::Html] {
+        for f in [
+            Format::Envelope,
+            Format::Assets,
+            Format::Png,
+            Format::Text,
+            Format::Html,
+        ] {
             assert!(present.contains(&f), "{f:?} missing from {present:?}");
         }
         for rep in &reps {
-            assert_eq!(platform::read(rep.format).unwrap().as_deref(), Some(&rep.data[..]), "{:?}", rep.format);
+            assert_eq!(
+                platform::read(rep.format).unwrap().as_deref(),
+                Some(&rep.data[..]),
+                "{:?}",
+                rep.format
+            );
         }
         assert_eq!(platform::read(Format::Pdf).unwrap(), None);
 
         // Another app copies plain text: our private formats are gone.
-        platform::write(&[Rep { format: Format::Text, data: b"foreign".to_vec() }]).unwrap();
+        platform::write(&[Rep {
+            format: Format::Text,
+            data: b"foreign".to_vec(),
+        }])
+        .unwrap();
         assert_eq!(platform::read(Format::Envelope).unwrap(), None);
-        assert_eq!(platform::read(Format::Text).unwrap().as_deref(), Some(&b"foreign"[..]));
+        assert_eq!(
+            platform::read(Format::Text).unwrap().as_deref(),
+            Some(&b"foreign"[..])
+        );
     }
 
     #[test]
@@ -399,13 +463,21 @@ mod tests {
         };
         assert!(text[offset("StartHTML:")..].starts_with("<html>"));
         assert!(text[..offset("EndHTML:")].ends_with("</html>"));
-        assert_eq!(&wrapped[offset("StartFragment:")..offset("EndFragment:")], html.as_bytes());
+        assert_eq!(
+            &wrapped[offset("StartFragment:")..offset("EndFragment:")],
+            html.as_bytes()
+        );
         assert_eq!(cf_html_unwrap(&wrapped), html.as_bytes());
         // Another app's HTML Format, and bytes with no header, read sensibly.
         let foreign = b"Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:0000000097\r\nEndFragment:0000000102\r\n<p>x</p>hello";
         assert_eq!(cf_html_unwrap(foreign), b"hello");
         assert_eq!(cf_html_unwrap(b"<i>plain</i>"), b"<i>plain</i>");
-        assert_eq!(cf_html_unwrap(b"Version:0.9\r\nStartFragment:9999999999\r\nEndFragment:0000000001\r\n"), b"");
+        assert_eq!(
+            cf_html_unwrap(
+                b"Version:0.9\r\nStartFragment:9999999999\r\nEndFragment:0000000001\r\n"
+            ),
+            b""
+        );
     }
 
     /// macOS: the same cases on a private, uniquely named pasteboard, so the test
@@ -419,12 +491,32 @@ mod tests {
         platform::write_to(&pb, &reps).unwrap();
         let present = platform::raw_from(&pb);
         for rep in &reps {
-            assert!(present.iter().any(|p| p == rep.format.names()[0]), "{:?} missing from {present:?}", rep.format);
-            assert_eq!(platform::read_from(&pb, rep.format).as_deref(), Some(&rep.data[..]), "{:?}", rep.format);
+            assert!(
+                present.iter().any(|p| p == rep.format.names()[0]),
+                "{:?} missing from {present:?}",
+                rep.format
+            );
+            assert_eq!(
+                platform::read_from(&pb, rep.format).as_deref(),
+                Some(&rep.data[..]),
+                "{:?}",
+                rep.format
+            );
         }
-        platform::write_to(&pb, &[Rep { format: Format::Text, data: b"foreign".to_vec() }]).unwrap();
+        platform::write_to(
+            &pb,
+            &[Rep {
+                format: Format::Text,
+                data: b"foreign".to_vec(),
+            }],
+        )
+        .unwrap();
         assert_eq!(platform::read_from(&pb, Format::Envelope), None);
-        assert_eq!(platform::read_from(&pb, Format::Text).as_deref(), Some(&b"foreign"[..]));
-        pb.releaseGlobally();
+        assert_eq!(
+            platform::read_from(&pb, Format::Text).as_deref(),
+            Some(&b"foreign"[..])
+        );
+        // objc2-app-kit 0.3 does not bind releaseGlobally; clear what we wrote instead.
+        pb.clearContents();
     }
 }

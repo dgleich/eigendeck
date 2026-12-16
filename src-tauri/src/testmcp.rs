@@ -114,10 +114,13 @@ pub fn deck_file_summary(path: &str) -> Result<Value, String> {
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
     };
     let slides = q("SELECT id FROM slides WHERE valid_to IS NULL ORDER BY position")?;
-    let links = q("SELECT slide_id, element_id FROM slide_elements WHERE valid_to IS NULL ORDER BY z_order")?;
+    let links = q(
+        "SELECT slide_id, element_id FROM slide_elements WHERE valid_to IS NULL ORDER BY z_order",
+    )?;
     let elements = q("SELECT id, type, asset_id, data FROM elements WHERE valid_to IS NULL")?;
     let assets = q("SELECT asset_id, hash, size, owner_element_id FROM assets WHERE valid_to IS NULL ORDER BY asset_id")?;
     let cache = q("SELECT COUNT(*) FROM asset_cache")?;
@@ -161,7 +164,11 @@ static NEXT_ID: Lazy<Mutex<u64>> = Lazy::new(|| Mutex::new(1));
 #[tauri::command]
 pub fn testmcp_reply(id: u64, ok: bool, value: Value) {
     if let Some(tx) = PENDING.lock().unwrap().remove(&id) {
-        let _ = tx.send(if ok { Ok(value) } else { Err(value.as_str().unwrap_or("eval failed").to_string()) });
+        let _ = tx.send(if ok {
+            Ok(value)
+        } else {
+            Err(value.as_str().unwrap_or("eval failed").to_string())
+        });
     }
 }
 
@@ -221,17 +228,36 @@ impl ToolHost for AppHost {
             "open_deck" => {
                 let path = arg("path")?;
                 let front = crate::deckwindows::front_deck(&self.app).ok_or("no deck window")?;
-                self.eval(&front, &format!("await window.__eigendeck.openRecent({}); return true;", json!(path)))
+                self.eval(
+                    &front,
+                    &format!(
+                        "await window.__eigendeck.openRecent({}); return true;",
+                        json!(path)
+                    ),
+                )
             }
             "focus" => {
                 let label = arg("label")?;
-                let w = self.app.get_webview_window(&label).ok_or_else(|| format!("no window {label}"))?;
+                let w = self
+                    .app
+                    .get_webview_window(&label)
+                    .ok_or_else(|| format!("no window {label}"))?;
                 w.set_focus().map_err(|e| e.to_string())?;
                 crate::deckwindows::note_focused(&label);
                 Ok(json!(true))
             }
             "menu" => {
-                crate::handle_menu(&self.app, &arg("id")?);
+                // Menu items run on the main thread, as a click on the real menu does.
+                let (app, id) = (self.app.clone(), arg("id")?);
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.app
+                    .run_on_main_thread(move || {
+                        crate::handle_menu(&app, &id);
+                        let _ = tx.send(());
+                    })
+                    .map_err(|e| e.to_string())?;
+                rx.recv_timeout(std::time::Duration::from_secs(10))
+                    .map_err(|_| "the menu item did not finish".to_string())?;
                 Ok(json!(true))
             }
             "eval" => self.eval(&arg("label")?, &arg("js")?),
@@ -240,18 +266,25 @@ impl ToolHost for AppHost {
             "clipboard_read" => {
                 use base64::Engine;
                 let f = format_named(&arg("format")?)?;
-                Ok(json!(crate::nativeclip::read(&self.app, f)?
-                    .map(|b| base64::engine::general_purpose::STANDARD.encode(b))))
+                Ok(json!(crate::nativeclip::read(&self.app, f)?.map(|b| {
+                    base64::engine::general_purpose::STANDARD.encode(b)
+                })))
             }
             "clipboard_write" => {
                 use base64::Engine;
-                let formats = args.get("formats").and_then(Value::as_object).ok_or("missing argument formats")?;
+                let formats = args
+                    .get("formats")
+                    .and_then(Value::as_object)
+                    .ok_or("missing argument formats")?;
                 let mut reps = Vec::new();
                 for (name, data) in formats {
                     let bytes = base64::engine::general_purpose::STANDARD
                         .decode(data.as_str().unwrap_or_default())
                         .map_err(|e| e.to_string())?;
-                    reps.push(crate::nativeclip::Rep { format: format_named(name)?, data: bytes });
+                    reps.push(crate::nativeclip::Rep {
+                        format: format_named(name)?,
+                        data: bytes,
+                    });
                 }
                 crate::nativeclip::write(&self.app, reps)?;
                 Ok(json!(true))
@@ -278,7 +311,10 @@ fn format_named(name: &str) -> Result<crate::nativeclip::Format, String> {
 
 /// Start the server when `EIGENDECK_TEST_MCP=port:token` is set.
 pub fn start(app: &tauri::AppHandle) {
-    let Some((port, token)) = std::env::var("EIGENDECK_TEST_MCP").ok().and_then(|v| parse_config(&v)) else {
+    let Some((port, token)) = std::env::var("EIGENDECK_TEST_MCP")
+        .ok()
+        .and_then(|v| parse_config(&v))
+    else {
         return;
     };
     let server = match tiny_http::Server::http(("127.0.0.1", port)) {
@@ -308,7 +344,9 @@ pub fn start(app: &tauri::AppHandle) {
             let reply = parsed.as_ref().and_then(|v| handle_rpc(v, &host));
             let resp = match reply {
                 Some(v) => tiny_http::Response::from_string(v.to_string()).with_header(
-                    "Content-Type: application/json".parse::<tiny_http::Header>().unwrap(),
+                    "Content-Type: application/json"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
                 ),
                 None => tiny_http::Response::from_string(String::new()).with_status_code(202),
             };
@@ -333,7 +371,10 @@ mod tests {
 
     #[test]
     fn config_needs_a_port_and_a_real_token() {
-        assert_eq!(parse_config("4567:abcdefgh"), Some((4567, "abcdefgh".into())));
+        assert_eq!(
+            parse_config("4567:abcdefgh"),
+            Some((4567, "abcdefgh".into()))
+        );
         assert_eq!(parse_config("4567:short"), None);
         assert_eq!(parse_config("0:abcdefgh"), None);
         assert_eq!(parse_config("nope"), None);
@@ -350,23 +391,64 @@ mod tests {
 
     #[test]
     fn rpc_lists_every_tool_and_calls_them() {
-        let list = handle_rpc(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &Fake).unwrap();
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["windows", "open_deck", "focus", "menu", "eval", "deck_file", "clipboard_types", "clipboard_read", "clipboard_write"]);
+        let list = handle_rpc(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            &Fake,
+        )
+        .unwrap();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "windows",
+                "open_deck",
+                "focus",
+                "menu",
+                "eval",
+                "deck_file",
+                "clipboard_types",
+                "clipboard_read",
+                "clipboard_write"
+            ]
+        );
 
-        let ok = handle_rpc(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                     "params": { "name": "echo", "arguments": { "a": 1 } } }), &Fake).unwrap();
-        assert_eq!(ok["result"]["content"][0]["text"], json!({ "a": 1 }).to_string());
+        let ok = handle_rpc(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                     "params": { "name": "echo", "arguments": { "a": 1 } } }),
+            &Fake,
+        )
+        .unwrap();
+        assert_eq!(
+            ok["result"]["content"][0]["text"],
+            json!({ "a": 1 }).to_string()
+        );
 
-        let bad = handle_rpc(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                                      "params": { "name": "nope" } }), &Fake).unwrap();
+        let bad = handle_rpc(
+            &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                      "params": { "name": "nope" } }),
+            &Fake,
+        )
+        .unwrap();
         assert_eq!(bad["result"]["isError"], json!(true));
 
-        let unknown = handle_rpc(&json!({ "jsonrpc": "2.0", "id": 4, "method": "bogus" }), &Fake).unwrap();
+        let unknown = handle_rpc(
+            &json!({ "jsonrpc": "2.0", "id": 4, "method": "bogus" }),
+            &Fake,
+        )
+        .unwrap();
         assert_eq!(unknown["error"]["code"], json!(-32601));
 
         // A notification (no id) gets no reply.
-        assert!(handle_rpc(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), &Fake).is_none());
+        assert!(handle_rpc(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            &Fake
+        )
+        .is_none());
     }
 
     #[test]
