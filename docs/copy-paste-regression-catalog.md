@@ -17,6 +17,36 @@ The second part lists today's bugs that the rewrite should fix rather than keep
 (G1 to G13), and the third lists places where the docs and the code disagree
 (D1 to D9).
 
+## After the native clipboard (2026-12-16)
+
+The rewrite (#217, commits 3d29145 to 05a478b on `feat/native-clipboard`) kept every
+behavior below except the transport. CP-1 and CP-4 describe the old transport: a copy
+now writes the private formats `dev.eigendeck.clip.v1` and
+`dev.eigendeck.clip-assets.v1` through Rust, for every element type, in one write with
+the public formats (`docs/clipboard-formats.md`). The tests that pinned
+`data-eigendeck-json` (`internal-paste-probe`, `demo-copypaste-probe`,
+`html-element-probe`, `image-link-probe`, `copypaste-reload`, `sync-hunt-probe`) now
+read the real clipboard through `e2e/_clip.mjs`, and a copy from an older Eigendeck in
+`text/html` still pastes (`clipboardModel.test.ts`).
+
+Of the bugs in the second part, the rewrite fixes G2 (Cut, and the right-click menu,
+#233; `clipCopy.test.ts`, `context-menu-clipboard-probe`), G3 (assets travel with
+every copy, stored once; `clipimport` tests, `paste-cross-deck` scenario,
+`slide-drag-between-decks-probe`), G4 (images take the element path, checked by paste
+identity), G5 (`clipCopy.test.ts`), G7 (a paste says how many assets it could not
+bring), G8 on Linux (SVG and PDF go out as themselves), and G12 (plain text for
+multi-selections and slides). G1 should be fixed on macOS, since nothing rides in
+`public.html` any more; the scenarios workflow and a Mac check confirm it. G6, G9,
+G10, G11 and G13 are unchanged. D1 to D6 are fixed in the docs; D7 to D9 still stand.
+
+New behaviors and their tests: a slide pasted while editing text
+(`pasteWhileEditing.test.ts`, `paste-slide-while-editing-probe`, scenario of the same
+name); the source deck's math macros (`preambleMacros.test.ts`,
+`clipCopy.test.ts`); Option-drag copies (`copySlide.test.ts`,
+`slide-drag-copy-probe`); dragging slides into another deck window (`slidedrag`
+tests, `slideDrag.test.ts`, `slide-drag-between-decks-probe`, scenario
+`drag-slides-between-decks`). The scenarios in `e2e/scenarios/` run on Linux and macOS.
+
 ## A. Copying elements and slides
 
 **CP-1.** Copy (⌘C or Edit > Copy) writes Eigendeck's private format on the DOM `copy`
