@@ -70,6 +70,7 @@ xvfb-run -a -s "-screen 0 1280x900x24" bash -c "
          PROBE_OUT='${PROBE_OUT:-}' E2E_NB='${E2E_NB:-}' E2E_VTT='${E2E_VTT:-}' \
          E2E_PDF='${E2E_PDF:-}' E2E_MODE='${E2E_MODE:-}' \
          E2E_ASSET_SETTLE_MS='${E2E_ASSET_SETTLE_MS:-}' \
+         EIGENDECK_TEST_MCP='${EIGENDECK_TEST_MCP:-}' \
          COVERAGE_INSTRUMENT='${COVERAGE_INSTRUMENT:-}' \
          LLVM_PROFILE_FILE='${LLVM_PROFILE_FILE:-}'
   # Serve dist/ on :1420. With COVERAGE_INSTRUMENT=1 the collector server also

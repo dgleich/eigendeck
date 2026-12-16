@@ -44,6 +44,9 @@ pub mod nativeclip;
 // binary. Every debug:: reference below is #[cfg(debug_assertions)]-gated to match.
 #[cfg(debug_assertions)]
 mod debug;
+// The test MCP server for driving the real app in tests (#217). Debug builds only.
+#[cfg(debug_assertions)]
+mod testmcp;
 mod fscmds;
 mod llmtools;
 #[cfg(target_os = "macos")]
@@ -83,7 +86,7 @@ fn recent_path(id: &str) -> Option<String> {
 /// focused), never on every deck window; Quit asks each deck window in turn. With
 /// no deck window open (macOS after closing the last one), a recent deck opens in a
 /// new window and anything else opens an empty one.
-fn handle_menu(app: &tauri::AppHandle, id: &str) {
+pub(crate) fn handle_menu(app: &tauri::AppHandle, id: &str) {
     if id == "quit" {
         deckwindows::start_quit(app);
         return;
@@ -1166,6 +1169,8 @@ pub fn run() {
             pasteboard::pasteboard_read_type,
             #[cfg(debug_assertions)]
             pasteboard::pasteboard_dump,
+            #[cfg(debug_assertions)]
+            testmcp::testmcp_reply,
             pasteboard::pasteboard_list_drag_types,
             pasteboard::pasteboard_read_drag_type,
             clip::clip_copy_asset,
@@ -1333,6 +1338,10 @@ pub fn run() {
             if let Some(path) = first_eigendeck_path(&args) {
                 deckwindows::set_pending("main", path);
             }
+
+            // The test MCP server, when EIGENDECK_TEST_MCP asks for it (debug builds only).
+            #[cfg(debug_assertions)]
+            testmcp::start(app.handle());
 
             // Lock files that keep a second copy of the app off an open deck (#36).
             if let Ok(dir) = app.path().app_local_data_dir() {

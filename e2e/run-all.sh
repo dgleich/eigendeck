@@ -125,6 +125,7 @@ MANIFEST=(
   "image-link-probe.mjs|imglink.eigendeck||import_json $EXFIX/image-link-deck.json"   # copy/paste redesign: image copy -> paste + cross-slide link
   "caret-double-paste-probe.mjs|caret-paste.eigendeck||import_json $EXFIX/caret-paste-deck.json"   # editing + paste must NOT create a canvas element (double-paste guard)
   "paste-regression-probe.mjs|imglink.eigendeck|E2E_MODE=image|import_json $EXFIX/image-link-deck.json"   # native clipboard: pin same-deck image paste (CP-19) and multi Cmd+D (CP-41)
+  "testmcp-smoke-probe.mjs|imglink.eigendeck|EIGENDECK_TEST_MCP=47911:e2etoken-abcdef|import_json $EXFIX/image-link-deck.json"   # the debug-only test MCP server answers in the real app
   "paste-regression-probe.mjs|caret-paste.eigendeck|E2E_MODE=text|import_json $EXFIX/caret-paste-deck.json"   # native clipboard: pin paste at the caret (CP-36) and Cmd+Shift+V (CP-40)
   "styling-roundtrip.mjs|empty.eigendeck||$EMPTY"
   "sync-badge-reopen-probe.mjs|empty.eigendeck||$EMPTY"

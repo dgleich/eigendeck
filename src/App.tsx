@@ -121,6 +121,9 @@ if (
   import.meta.env.DEV ||
   import.meta.env.VITE_EIGENDECK_SEAM === '1'
 ) {
+  // The test MCP server's eval channel (#217): it only answers when the Rust
+  // server is running, which only a debug build with EIGENDECK_TEST_MCP starts.
+  void import('./lib/testmcp').then((m) => m.installTestMcp());
   (window as unknown as { __eigendeck?: unknown }).__eigendeck = {
     store: usePresentationStore,
     flush: flushToSqlite,
