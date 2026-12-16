@@ -302,7 +302,7 @@ fn build_reps(app: &tauri::AppHandle, bytes: &[u8], mime: &str) -> Vec<(String, 
 }
 
 /// Re-encode arbitrary raster bytes (jpeg/gif/webp/...) to PNG.
-fn to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn to_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;

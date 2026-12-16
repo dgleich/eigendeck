@@ -981,8 +981,10 @@ version = "26.12.15"
 dependencies = [
  "arboard",
  "base64 0.21.7",
+ "clipboard-win",
  "core-graphics 0.24.0",
  "flate2",
+ "gtk",
  "image",
  "notify 6.1.1",
  "objc2",

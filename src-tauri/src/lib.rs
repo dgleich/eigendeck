@@ -35,6 +35,10 @@ fn app_about_icon() -> Option<Image<'static>> {
 }
 
 mod clip;
+pub mod clipcmd;
+pub mod clipfmt;
+pub mod clipimport;
+pub mod nativeclip;
 // Debug tooling (the Debug menu, its batch/diagnostic commands, the pasteboard
 // dump) is compiled ONLY into debug builds — none of it ships in a release
 // binary. Every debug:: reference below is #[cfg(debug_assertions)]-gated to match.

@@ -71,6 +71,14 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Cross-platform system-clipboard image write (copy an element to other apps).
 arboard = { version = "3", default-features = false, features = ["image-data"] }
 
+# Native clipboard backends with private formats (#217, src/nativeclip.rs): GTK's
+# clipboard on Linux (the same gtk 0.18 Tauri uses) and the Win32 clipboard on Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = "5.5"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.24"
 objc2 = "0.6"

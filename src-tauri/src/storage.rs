@@ -573,7 +573,7 @@ fn no_deck(deck: &DeckKey) -> String {
 
 /// Run a closure with a deck's database connection. The map lock is held for the
 /// whole closure, so a deck cannot be closed or replaced while a call is using it.
-fn with_deck<F, T>(deck: &DeckKey, f: F) -> Result<T, String>
+pub(crate) fn with_deck<F, T>(deck: &DeckKey, f: F) -> Result<T, String>
 where
     F: FnOnce(&Connection) -> SqlResult<T>,
 {
@@ -2523,7 +2523,7 @@ pub fn db_free_element_in(deck: &DeckKey, slide_id: String, element_id: String, 
 /// same bytes already exists, reuse its asset_id instead of inserting a copy.
 /// Used by paste so pasting the same image N times doesn't store N copies —
 /// multiple elements just share one asset (the correct model). Not a Tauri
-/// command (called from Rust, e.g. clip_paste_asset).
+/// command (called from Rust).
 pub fn store_asset_deduped(deck: &DeckKey, path: String, data: Vec<u8>, mime_type: String) -> Result<String, String> {
     let hash = sha256_hex(&data);
     let existing: Option<String> = with_deck(deck, |conn| {
