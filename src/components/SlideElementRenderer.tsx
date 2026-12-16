@@ -2,7 +2,8 @@ import { useRef, useState, useCallback, useEffect } from 'react';
 import { useContextTarget, setContextTarget } from '../lib/contextTarget';
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
-import { usePresentationStore, pauseUndo, resumeUndo } from '../store/presentation';
+import { usePresentationStore, pauseUndo, resumeUndo, undoWithNav } from '../store/presentation';
+import { noteKeyUndo } from '../lib/undoRoute';
 import { canResync, canRelink, hasLinkPartner } from '../lib/syncLink';
 import { getPreference } from '../lib/preferences';
 import { snapToGrid, resizeEdgeToGrid } from '../lib/grid';
@@ -13,6 +14,8 @@ import { describeCover, describeArrow } from '../lib/elementDescriptor.mjs';
 import { htmlElementSrcdoc, HTML_SANDBOX_EDITABLE, htmlIsScaled, htmlScaleLayout } from '../lib/htmlElement.mjs';
 import { parseHtmlVars } from '../lib/htmlVars.mjs';
 import { sanitizeRichText } from '../lib/sanitizeRichText';
+import { pasteSlideWhileEditing, caretOffset, placeCaret } from '../lib/pasteWhileEditing';
+import { takeResume, RESUME_EVENT } from '../lib/editingResume';
 import { useAssetUrl } from '../lib/demoAssets';
 import { demoVarsCssForSlide } from '../lib/demoThemeInject';
 import { useDemoDoc, useDeckFontFacesCss } from '../lib/demoMount';
@@ -851,28 +854,61 @@ function TextContent({
     }
   };
 
-  const startEditing = () => {
+  // Set when undo brought the user back here after a slide paste (Task 3.4), and
+  // cleared by the first input: until then the box holds exactly what the deck
+  // holds, so Cmd+Z can close it without committing and undo the deck instead.
+  const resumedRef = useRef(false);
+  const skipCommitRef = useRef(false);
+
+  const startEditing = (caret?: number, resumed = false) => {
+    resumedRef.current = resumed;
+    skipCommitRef.current = false;
     setEditing(true);
-    setTimeout(() => {
+    // Once the box has rendered as editable. Started from a click it has by the next
+    // task; started from an effect (resuming after undo) React may render it later,
+    // so try again for a few frames.
+    let tries = 0;
+    const begin = () => {
+      if (!ref.current?.isContentEditable && tries++ < 20) { setTimeout(begin, 16); return; }
       if (ref.current) {
         ref.current.innerHTML = element.html;
         applyMathLineStyles(ref.current);
         ref.current.focus();
-        const sel = window.getSelection();
-        if (sel) {
-          sel.selectAllChildren(ref.current);
-          sel.collapseToEnd();
+        if (caret !== undefined) {
+          placeCaret(ref.current, caret);
+        } else {
+          const sel = window.getSelection();
+          if (sel) {
+            sel.selectAllChildren(ref.current);
+            sel.collapseToEnd();
+          }
         }
       }
-    }, 0);
+    };
+    setTimeout(begin, 0);
   };
+
+  // Undoing a slide pasted while editing returns here, caret and all (Task 3.4).
+  // The resume may arrive before this box mounts (the undo switches slides), so
+  // check on mount as well as on the event.
+  const startEditingRef = useRef(startEditing);
+  startEditingRef.current = startEditing;
+  useEffect(() => {
+    const resume = () => {
+      const caret = takeResume(element.id);
+      if (caret !== null) startEditingRef.current(caret, true);
+    };
+    resume();
+    window.addEventListener(RESUME_EVENT, resume);
+    return () => window.removeEventListener(RESUME_EVENT, resume);
+  }, [element.id]);
 
   // Read the contentEditable, normalize/sanitize it, and commit to the store —
   // WITHOUT touching editing state, so it's safe to call from an unmount cleanup.
   const commitHtml = useCallback(() => {
     // On unmount ref.current is already null; fall back to the surviving node ref.
     const node = ref.current || nodeRef.current;
-    if (!node) return;
+    if (!node || skipCommitRef.current) return;
     stripMathLineStyles(node);
     // Sanitize WebKit bugs: use the DOM to normalize, then read back
     // This handles unclosed tags, mismatched nesting, text-align on spans, etc.
@@ -1039,15 +1075,21 @@ function TextContent({
           if (!cb) return;
           e.preventDefault();
           e.stopPropagation();  // don't let the window-level paste handlers also fire
+          // Read the data now: clipboardData is emptied once this handler returns.
           const html = cb.getData('text/html');
-          if (html && hasEigendeckMarker(html)) {
-            // Even our own marked HTML is run through the allowlist — a crafted
-            // deck could forge the marker, and it keeps paste consistent with edit.
-            document.execCommand('insertHTML', false, sanitizeRichText(stripEigendeckMarker(html)));
-          } else {
-            const text = cb.getData('text/plain');
-            if (text) document.execCommand('insertText', false, text);
-          }
+          const text = cb.getData('text/plain');
+          const caret = ref.current ? caretOffset(ref.current) : 0;
+          void (async () => {
+            // A copied slide goes in as the next slide, not as text (Task 3.4).
+            if (await pasteSlideWhileEditing({ elementId: element.id, caret, commitTyping: commitAndClose })) return;
+            if (html && hasEigendeckMarker(html)) {
+              // Even our own marked HTML is run through the allowlist — a crafted
+              // deck could forge the marker, and it keeps paste consistent with edit.
+              document.execCommand('insertHTML', false, sanitizeRichText(stripEigendeckMarker(html)));
+            } else if (text) {
+              document.execCommand('insertText', false, text);
+            }
+          })();
         } : undefined}
         onBlur={editing ? (e) => {
           const related = e.relatedTarget as HTMLElement | null;
@@ -1057,6 +1099,7 @@ function TextContent({
           }, 100);
         } : undefined}
         onInput={editing ? (e) => {
+          resumedRef.current = false;
           if (ref.current) applyMathLineStyles(ref.current);
           // Auto-replace text patterns
           const inputData = (e.nativeEvent as InputEvent).data;
@@ -1097,6 +1140,18 @@ function TextContent({
         } : undefined}
         onKeyDown={editing ? (e) => {
           if (e.key === 'Escape') commitAndClose();
+          // Cmd/Ctrl+Z right after undo returned here from a slide paste: nothing was
+          // typed since, so the box's own text undo is empty. The next undo is the
+          // deck's (the typing committed before the paste), as in other apps.
+          else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !e.altKey && resumedRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            resumedRef.current = false;
+            skipCommitRef.current = true;
+            setEditing(false);
+            undoWithNav();
+            noteKeyUndo();
+          }
           // Cmd/Ctrl+A: select all text in THIS box, explicitly. WebKit doesn't give
           // contentEditable the automatic select-all that inputs get, and the app's
           // "Select All" menu item deliberately has no Cmd+A accelerator (it hijacked

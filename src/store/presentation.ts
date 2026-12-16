@@ -12,6 +12,7 @@ import {
 } from '../lib/syncLink';
 import { runFreeHook, runResyncHook, runMergeHook } from '../lib/elementLifecycle';
 import { flushAllOverlays } from '../lib/overlayFlushRegistry';
+import { checkResume } from '../lib/editingResume';
 // Static, like fileOps.ts: concurrent dynamic imports of this module (the flush
 // and the post-flush checkpoint) could resolve to different instances under the
 // test runner's module mocking, sending some writes to the unmocked Tauri bridge.
@@ -228,8 +229,10 @@ const UNDO_LIMIT = 100;
  *  calls within `ms` are dropped, then the gate resets after `ms`
  *  of idle. The right semantic for "collapse a burst of state
  *  changes into one undo step recording the PRE-burst state." */
+let resetUndoGate = (): void => {};
 function debounceUndoSnapshot<F extends (...args: never[]) => void>(fn: F, ms: number): F {
   let lastFire = 0;
+  resetUndoGate = () => { lastFire = -Infinity; };
   return ((...args: Parameters<F>) => {
     const now = performance.now();
     if (now - lastFire >= ms) {
@@ -1050,11 +1053,27 @@ function followUndoChange(beforeSlides: Slide[], curIdx: number): void {
   if (target !== curIdx) st.selectSlide(target);
 }
 
+/** End the current undo burst: the next change starts its own undo step, however
+ *  soon it comes (a slide pasted while editing is one step, its typing another). */
+export function startNewUndoStep(): void {
+  resetUndoGate();
+}
+
 export function undoWithNav(): void {
   const before = usePresentationStore.getState().presentation.slides;
   const cur = usePresentationStore.getState().currentSlideIndex;
   usePresentationStore.temporal.getState().undo();
   followUndoChange(before, cur);
+  // Undoing a slide pasted while editing text returns to that text box (Task 3.4).
+  const st = usePresentationStore.getState();
+  const resume = checkResume(st.presentation.slides);
+  if (resume) {
+    const idx = st.presentation.slides.findIndex((s) => s.id === resume.slideId);
+    if (idx >= 0) {
+      st.selectSlide(idx);
+      st.selectObject({ type: 'element', id: resume.elementId });
+    }
+  }
 }
 
 export function redoWithNav(): void {
