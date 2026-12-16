@@ -1091,7 +1091,7 @@ export function undoWithNav(): void {
   followUndoChange(before, cur);
   // Undoing a slide pasted while editing text returns to that text box (Task 3.4).
   const st = usePresentationStore.getState();
-  const resume = checkResume(st.presentation.slides);
+  const resume = checkResume(before, st.presentation.slides);
   if (resume) {
     const idx = st.presentation.slides.findIndex((s) => s.id === resume.slideId);
     if (idx >= 0) {

@@ -19,9 +19,17 @@ export function armResume(r: Armed): void {
   pending = null;
 }
 
-/** After an undo: when the pasted slide is gone, the text box to return to. */
-export function checkResume(slides: readonly { id: string }[]): { slideId: string; elementId: string } | null {
-  if (!armed || slides.some((s) => s.id === armed!.pastedSlideId)) return null;
+/** After an undo: when that undo took away the pasted slide, the text box to
+ *  return to. A pasted slide already gone before the undo (deleted by hand) ends
+ *  the offer. */
+export function checkResume(
+  before: readonly { id: string }[],
+  after: readonly { id: string }[],
+): { slideId: string; elementId: string } | null {
+  if (!armed) return null;
+  const pasted = armed.pastedSlideId;
+  if (!before.some((s) => s.id === pasted)) { armed = null; return null; }
+  if (after.some((s) => s.id === pasted)) return null;
   const { slideId, elementId, caret } = armed;
   armed = null;
   pending = { elementId, caret };

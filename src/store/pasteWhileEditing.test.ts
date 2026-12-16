@@ -3,7 +3,7 @@
 // it was; a second undo takes back the typing. Element clips still paste as text.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import { usePresentationStore, undoWithNav, getPasteIdentity } from './presentation';
+import { usePresentationStore, undoWithNav, getPasteIdentity, startNewUndoStep } from './presentation';
 import { createDefaultPresentation } from '../types/presentation';
 import type { Presentation, SlideElement } from '../types/presentation';
 import { pasteSlideWhileEditing, caretOffset, placeCaret } from '../lib/pasteWhileEditing';
@@ -71,6 +71,21 @@ describe('pasting a slide while editing text', () => {
     expect(takeResume('t1')).toBeNull(); // taken once
     undoWithNav();
     expect(html('t1')).toBe('old');
+  });
+
+  it('forgets the text box once the pasted slide is gone some other way', async () => {
+    clipboardHolds('slides');
+    await pasteSlideWhileEditing({
+      elementId: 't1', caret: 3,
+      commitTyping: () => usePresentationStore.getState().updateElement('t1', { html: 'typed' }),
+    });
+    startNewUndoStep();
+    usePresentationStore.getState().deleteSlide(1); // the pasted slide, deleted by hand
+    startNewUndoStep();
+    usePresentationStore.getState().updateElement('t1', { html: 'later' });
+    undoWithNav(); // undoes the later edit, not the paste
+    expect(takeResume('t1')).toBeNull();
+    expect(usePresentationStore.getState().selectedObject).not.toEqual({ type: 'element', id: 't1' });
   });
 
   it('leaves an element copy to paste as text at the caret (CP-36)', async () => {
