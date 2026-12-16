@@ -11,6 +11,7 @@
 import { usePresentationStore, getPasteIdentity } from '../store/presentation';
 import { CLIP_VERSION, type EigendeckClip } from './clipboardModel';
 import { textElementClipboardHtml } from './elementClipboard';
+import { markAsEigendeckForClipboard } from './clipboard';
 import { sanitizeHtml } from './sanitizeHtml';
 import { showToast } from './toasts';
 import { macrosToAdd } from './preambleMacros';
@@ -58,7 +59,7 @@ export function plainTextOf(elements: readonly SlideElement[]): string {
 async function htmlOf(elements: readonly SlideElement[], slide: Slide, state: State): Promise<string | null> {
   if (elements.length !== 1) return null;
   const el = elements[0];
-  if (el.type === 'text') return textElementClipboardHtml(el, slide, state.presentation.config, state.presentation.theme).styledHtml;
+  if (el.type === 'text') return markAsEigendeckForClipboard(textElementClipboardHtml(el, slide, state.presentation.config, state.presentation.theme).styledHtml);
   if (el.type === 'html') return (await sanitizeHtml((el as { html?: string }).html || '')) || null;
   return null;
 }
@@ -95,11 +96,27 @@ async function capturePicture(elements: readonly SlideElement[] | null): Promise
   }
 }
 
+/** The copy being written. Rendering its picture takes a moment, so a paste, or a
+ *  later copy, waits for it: Cmd+C then Cmd+V pastes what was just copied, and two
+ *  quick copies land in order. */
+let copying: Promise<unknown> = Promise.resolve();
+
+/** Resolves once every copy started so far has been written (or has failed). */
+export function copiesWritten(): Promise<unknown> {
+  return copying;
+}
+
 /** Copy the current selection (or the slide) to the clipboard. True when written. */
-export async function copySelection(): Promise<boolean> {
+export function copySelection(): Promise<boolean> {
   const state = usePresentationStore.getState();
   const target = currentClip(state);
-  if (!target) return false;
+  if (!target) return Promise.resolve(false);
+  const run = copying.then(() => writeCopy(state, target));
+  copying = run.catch(() => {});
+  return run;
+}
+
+async function writeCopy(state: State, target: NonNullable<ReturnType<typeof currentClip>>): Promise<boolean> {
   const slide = state.presentation.slides[state.currentSlideIndex];
   const { invoke } = await import('@tauri-apps/api/core');
   const singleImage = target.elements.length === 1 && target.clip.kind === 'elements' && target.elements[0].type === 'image';
@@ -137,17 +154,25 @@ export async function cutSelection(opts: { slideListFocused: boolean }): Promise
   if (isSlide && !opts.slideListFocused) return false;
   const target = currentClip(state);
   if (!target) return false;
+  // What was cut is fixed now: the copy takes a moment, and the user may move on.
+  const slideId = state.presentation.slides[state.currentSlideIndex]?.id;
   if (!(await copySelection())) return false;
   const s = usePresentationStore.getState();
-  if (sel?.type === 'element') s.deleteElement(sel.id);
-  else if (sel?.type === 'multi') s.deleteElements(sel.ids);
-  else s.deleteSlide(s.currentSlideIndex);
+  const index = s.presentation.slides.findIndex((x) => x.id === slideId);
+  if (index < 0) return false;
+  if (isSlide) {
+    s.deleteSlide(index);
+    return true;
+  }
+  if (index !== s.currentSlideIndex) s.selectSlide(index);
+  usePresentationStore.getState().deleteElements(target.elementIds);
   return true;
 }
 
 /** Paste an Eigendeck copy from the clipboard. False when the clipboard holds no
  *  Eigendeck copy this version can read; the caller then pastes the public formats. */
 export async function pasteFromClipboard(): Promise<boolean> {
+  await copiesWritten();
   const { invoke } = await import('@tauri-apps/api/core');
   let res: PasteResult | null;
   try {

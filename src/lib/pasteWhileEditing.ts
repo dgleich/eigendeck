@@ -41,6 +41,8 @@ export async function pasteSlideWhileEditing(opts: {
   caret: number;
   commitTyping: () => void;
 }): Promise<boolean> {
+  const { copiesWritten } = await import('./clipCopy');
+  await copiesWritten();
   const { invoke } = await import('@tauri-apps/api/core');
   let peek: { kind: 'slides' | 'elements'; newer: boolean } | null = null;
   try {

@@ -57,6 +57,47 @@ describe('clipCopy', () => {
     expect(String(args.html)).not.toMatch(/script/i);
   });
 
+  it('a text element goes to other apps as marked HTML, so it pastes into a text box with its formatting (CP-36)', async () => {
+    seed({ type: 'element', id: 't1' });
+    vi.mocked(invoke).mockResolvedValue({ assets: 0, blob: true } as never);
+    await copySelection();
+    const { request } = calls()[0][1] as { request: { html: string } };
+    expect(request.html).toContain('<!--eigendeck-copy:v1-->');
+  });
+
+  it('a paste waits for a copy still being written, and copies land in order', async () => {
+    seed({ type: 'element', id: 't1' });
+    const order: string[] = [];
+    let finishFirst!: () => void;
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      const id = (args as { request?: { elementIds: string[] } })?.request?.elementIds?.[0];
+      if (cmd === 'clip_copy' && id === 't1') await new Promise<void>((r) => { finishFirst = r; });
+      order.push(cmd === 'clip_copy' ? `copy ${id}` : cmd);
+      return (cmd === 'clip_paste' ? null : { assets: 0, blob: true }) as never;
+    });
+    const first = copySelection();
+    usePresentationStore.getState().selectObject({ type: 'element', id: 'h1' } as never);
+    const second = copySelection();
+    const paste = pasteFromClipboard();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual([]);
+    finishFirst();
+    await Promise.all([first, second, paste]);
+    expect(order).toEqual(['copy t1', 'copy h1', 'clip_paste']);
+  });
+
+  it('cutting a slide deletes the slide it copied, even if the selection moved meanwhile', async () => {
+    seed({ type: 'slide' });
+    let finish!: () => void;
+    vi.mocked(invoke).mockImplementation(async () => { await new Promise<void>((r) => { finish = r; }); return { assets: 0, blob: true } as never; });
+    const cut = cutSelection({ slideListFocused: true });
+    await new Promise((r) => setTimeout(r, 0));
+    usePresentationStore.getState().selectSlide(1);
+    finish();
+    expect(await cut).toBe(true);
+    expect(usePresentationStore.getState().presentation.slides.map((s) => s.id)).toEqual(['s1']);
+  });
+
   it('a cut whose copy fails deletes nothing (Review Focus 5, #233)', async () => {
     seed({ type: 'element', id: 't1' });
     vi.mocked(invoke).mockRejectedValue(new Error('clipboard unavailable'));
