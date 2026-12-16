@@ -56,7 +56,14 @@ console.log('  cross-slide paste created an animation link (shared linkId)');
 base = (await elsOn(1)).length;
 await writeForeignText(exec, sid, 'just plain foreign text');
 await nativePaste(exec, sid, { 'text/plain': 'just plain foreign text' });
-await sleep(1200);
+// Within 3 s: a paste of another app's text must not stall (it took 4 s while a
+// synchronous arboard read on the main thread waited for this app's own clipboard).
+const t0 = Date.now();
+while (Date.now() - t0 < 2500) { els1 = await elsOn(1); if (els1.length > base) break; await sleep(100); }
+const took = Date.now() - t0;
+if (took > 2500) fail(`pasting another app's text stalled for ${took} ms`);
+console.log(`  another app's text pasted after ${took} ms`);
+await sleep(300); // and nothing else arrives after it
 els1 = await elsOn(1);
 // a plain-text paste creates ONE text element, and must NOT resurrect the copied element
 const added = els1.slice(base);

@@ -13,8 +13,16 @@
 /// X11/Wayland clipboard image directly, so a screenshot pastes even when the
 /// web APIs expose nothing. macOS keeps using the unfiltered `pasteboard_*`
 /// path, so this is a no-op there.
+///
+/// Async, so it runs off the main thread: when this app owns the clipboard (a copy
+/// made in Eigendeck), GTK answers arboard's request on the main thread, and a
+/// synchronous command there would wait on itself until arboard gave up.
 #[tauri::command]
-pub fn clip_read_system_image() -> Result<Option<Vec<u8>>, String> {
+pub async fn clip_read_system_image() -> Result<Option<Vec<u8>>, String> {
+    read_system_image()
+}
+
+fn read_system_image() -> Result<Option<Vec<u8>>, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let mut cb = match arboard::Clipboard::new() {
@@ -73,7 +81,7 @@ mod read_image_tests {
             Err(_) => return, // no display / backend — skip
         };
         set_img(&mut cb, 5, 3, 0x7f);
-        let png = match clip_read_system_image() {
+        let png = match read_system_image() {
             Ok(Some(p)) => p,
             _ => return, // backend couldn't serve the read-back here — skip
         };
