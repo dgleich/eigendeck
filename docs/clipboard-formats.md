@@ -66,9 +66,9 @@ The platform names are these:
 |---|---|---|---|
 | envelope | `dev.eigendeck.clip.v1` | `dev.eigendeck.clip.v1` | registered `dev.eigendeck.clip.v1` |
 | blob | `dev.eigendeck.clip-assets.v1` | `dev.eigendeck.clip-assets.v1` | registered `dev.eigendeck.clip-assets.v1` |
-| PNG | `public.png` | `image/png` | registered `image/png` |
+| PNG | `public.png` | `image/png` | registered `PNG` |
 | text | `public.utf8-plain-text` | `UTF8_STRING`, `text/plain;charset=utf-8`, `text/plain`, `STRING` | `CF_UNICODETEXT` |
-| HTML | `public.html` | `text/html` | registered `text/html` |
+| HTML | `public.html` | `text/html` | registered `HTML Format`, with its CF_HTML header |
 | SVG | `public.svg-image` | `image/svg+xml` | registered `image/svg+xml` |
 | PDF | `com.adobe.pdf` | `application/pdf` | registered `application/pdf` |
 
@@ -121,9 +121,6 @@ slide instead.
 
 ## Known gaps
 
-- On Windows, the PNG and HTML go out under the names `image/png` and `text/html`.
-  Windows apps read `PNG` and `HTML Format`, so they will likely see only the plain
-  text until those are added.
 - On Linux, the copy is gone when Eigendeck quits, because GTK cannot hand the
   data to a clipboard manager through the bindings Eigendeck uses.
 - Math in a text element's HTML is SVG; Keynote and PowerPoint drop it from a paste.

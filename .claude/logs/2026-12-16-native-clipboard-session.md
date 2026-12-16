@@ -51,5 +51,5 @@ as editable.
 ## Still open
 
 The macOS clipboard and the scenarios on the macOS runner have not run yet; the branch
-needs a push for the workflow. Windows sends PNG and HTML under names Windows apps do
-not read. The rustfmt drift in the crate predates this work.
+needs a push for the workflow. The Windows clipboard code is checked only by
+compiling it in CI. The rustfmt drift in the crate predates this work.

@@ -48,11 +48,15 @@ impl Format {
             Format::Svg => &["public.svg-image"],
             #[cfg(target_os = "macos")]
             Format::Pdf => &["com.adobe.pdf"],
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            Format::Png => &["PNG"],
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             Format::Png => &["image/png"],
             #[cfg(not(target_os = "macos"))]
             Format::Text => &["UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING"],
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            Format::Html => &["HTML Format"],
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             Format::Html => &["text/html"],
             #[cfg(not(target_os = "macos"))]
             Format::Svg => &["image/svg+xml"],
@@ -233,8 +237,48 @@ mod platform {
 }
 
 // ---------------------------------------------------------------------------
-// Windows: the Win32 clipboard. Plain text goes in as CF_UNICODETEXT; every other
-// format, private and public, as a registered format holding raw bytes.
+// Windows: the Win32 clipboard. Plain text goes in as CF_UNICODETEXT, HTML as the
+// registered "HTML Format" with its CF_HTML header, and every other format, private
+// and public, as a registered format holding raw bytes ("PNG" for the picture, the
+// name Windows apps read).
+
+/// Wrap an HTML fragment in the CF_HTML header Windows apps expect: byte offsets of
+/// the document and the fragment, as ten-digit numbers.
+#[cfg(any(target_os = "windows", test))]
+fn cf_html_wrap(fragment: &[u8]) -> Vec<u8> {
+    const PRE: &str = "<html><body>\r\n<!--StartFragment-->";
+    const POST: &str = "<!--EndFragment-->\r\n</body></html>";
+    let header = |a: usize, b: usize, c: usize, d: usize| {
+        format!("Version:0.9\r\nStartHTML:{a:010}\r\nEndHTML:{b:010}\r\nStartFragment:{c:010}\r\nEndFragment:{d:010}\r\n")
+    };
+    let start_html = header(0, 0, 0, 0).len();
+    let start_fragment = start_html + PRE.len();
+    let end_fragment = start_fragment + fragment.len();
+    let end_html = end_fragment + POST.len();
+    let mut out = header(start_html, end_html, start_fragment, end_fragment).into_bytes();
+    out.extend_from_slice(PRE.as_bytes());
+    out.extend_from_slice(fragment);
+    out.extend_from_slice(POST.as_bytes());
+    out
+}
+
+/// The fragment of a CF_HTML clipboard item (bytes without the header pass through;
+/// a header with bad offsets yields nothing).
+#[cfg(any(target_os = "windows", test))]
+fn cf_html_unwrap(bytes: &[u8]) -> Vec<u8> {
+    if !bytes.starts_with(b"Version:") {
+        return bytes.to_vec();
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+    let offset = |key: &str| -> Option<usize> {
+        let at = head.find(key)? + key.len();
+        head[at..].split(['\r', '\n']).next()?.trim().parse().ok()
+    };
+    match (offset("StartFragment:"), offset("EndFragment:")) {
+        (Some(a), Some(b)) if a <= b && b <= bytes.len() => bytes[a..b].to_vec(),
+        _ => Vec::new(),
+    }
+}
 
 #[cfg(target_os = "windows")]
 mod platform {
@@ -255,6 +299,9 @@ mod platform {
             if rep.format == Format::Text {
                 let text = String::from_utf8_lossy(&rep.data);
                 raw::set_string_with(&text, clipboard_win::options::NoClear).map_err(|e| e.to_string())?;
+            } else if rep.format == Format::Html {
+                let id = format_id(rep.format).ok_or("could not register a clipboard format")?;
+                raw::set_without_clear(id, &super::cf_html_wrap(&rep.data)).map_err(|e| e.to_string())?;
             } else {
                 let id = format_id(rep.format).ok_or("could not register a clipboard format")?;
                 raw::set_without_clear(id, &rep.data).map_err(|e| e.to_string())?;
@@ -280,6 +327,9 @@ mod platform {
         }
         let mut out = Vec::new();
         raw::get_vec(id, &mut out).map_err(|e| e.to_string())?;
+        if format == Format::Html {
+            out = super::cf_html_unwrap(&out);
+        }
         Ok(Some(out))
     }
 
@@ -335,6 +385,27 @@ mod tests {
         platform::write(&[Rep { format: Format::Text, data: b"foreign".to_vec() }]).unwrap();
         assert_eq!(platform::read(Format::Envelope).unwrap(), None);
         assert_eq!(platform::read(Format::Text).unwrap().as_deref(), Some(&b"foreign"[..]));
+    }
+
+    #[test]
+    fn cf_html_wraps_a_fragment_with_byte_offsets_and_unwraps_it() {
+        let html = "<b>caf\u{e9}</b> \u{2192} x";
+        let wrapped = cf_html_wrap(html.as_bytes());
+        let text = String::from_utf8(wrapped.clone()).unwrap();
+        assert!(text.starts_with("Version:0.9\r\nStartHTML:"));
+        let offset = |key: &str| -> usize {
+            let at = text.find(key).unwrap() + key.len();
+            text[at..at + 10].parse().unwrap()
+        };
+        assert!(text[offset("StartHTML:")..].starts_with("<html>"));
+        assert!(text[..offset("EndHTML:")].ends_with("</html>"));
+        assert_eq!(&wrapped[offset("StartFragment:")..offset("EndFragment:")], html.as_bytes());
+        assert_eq!(cf_html_unwrap(&wrapped), html.as_bytes());
+        // Another app's HTML Format, and bytes with no header, read sensibly.
+        let foreign = b"Version:0.9\r\nStartHTML:-1\r\nEndHTML:-1\r\nStartFragment:0000000097\r\nEndFragment:0000000102\r\n<p>x</p>hello";
+        assert_eq!(cf_html_unwrap(foreign), b"hello");
+        assert_eq!(cf_html_unwrap(b"<i>plain</i>"), b"<i>plain</i>");
+        assert_eq!(cf_html_unwrap(b"Version:0.9\r\nStartFragment:9999999999\r\nEndFragment:0000000001\r\n"), b"");
     }
 
     /// macOS: the same cases on a private, uniquely named pasteboard, so the test
