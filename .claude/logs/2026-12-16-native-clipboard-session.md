@@ -48,8 +48,23 @@ window each copy came from. And starting to edit a text box from an effect, as u
 when it returns to the box after a slide paste, could run before React rendered the box
 as editable.
 
+A fresh reviewer then read the whole branch and found five real problems, all fixed
+with tests. A copy renders its picture before it is written, so a quick paste read the
+previous clipboard; copies now run in order and a paste waits for them. A cut of a
+slide deleted whichever slide was current when its copy finished. A slide dragged past
+its own window's title bar could drop into a deck window hidden behind it. A text
+element's HTML had lost the marker that lets it paste into a text box with its
+formatting. And the macOS test called a method objc2-app-kit does not bind.
+
+Verifying those fixes turned up one more. On Linux the last image fallback in the paste
+ladder read the clipboard with arboard in a synchronous command, on the main thread.
+Now that Eigendeck owns the clipboard after its own copies, GTK has to answer that read
+on the same thread, so the paste froze for about four seconds until arboard gave up. A
+probe had hidden it behind a fixed wait and looked flaky. The command is async now.
+
 ## Still open
 
 The macOS clipboard and the scenarios on the macOS runner have not run yet; the branch
 needs a push for the workflow. The Windows clipboard code is checked only by
-compiling it in CI. The rustfmt drift in the crate predates this work.
+compiling it in CI. The rustfmt drift in the rest of the crate predates this work; the
+files this branch wrote are formatted.
