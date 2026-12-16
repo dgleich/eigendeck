@@ -4,6 +4,7 @@ import { usePresentationStore, getPasteIdentity } from '../store/presentation';
 import { createDefaultPresentation } from '../types/presentation';
 import type { Presentation, SlideElement } from '../types/presentation';
 import { currentClip, plainTextOf, copySelection, cutSelection, pasteFromClipboard } from './clipCopy';
+import { subscribeToasts, dismissToast, type Toast } from './toasts';
 
 const el = (id: string, over: Partial<SlideElement> = {}): SlideElement => ({
   id, type: 'text', preset: 'body', html: 'hi',
@@ -91,5 +92,26 @@ describe('clipCopy', () => {
     expect(usePresentationStore.getState().presentation.slides[1].elements).toHaveLength(1);
     vi.mocked(invoke).mockResolvedValueOnce(null as never);
     expect(await pasteFromClipboard()).toBe(false);
+  });
+
+  it('offers the source deck\'s macros that the pasted math needs, and adds them on request (Task 3.5)', async () => {
+    seed({ type: 'slide' }); // the target defines \R
+    let toasts: Toast[] = [];
+    const unsub = subscribeToasts((t) => { toasts = t; });
+    vi.mocked(invoke).mockResolvedValueOnce({
+      kind: 'elements', missing: 0, sameDeck: false,
+      preamble: '\\newcommand{\\R}{\\mathbf{R}}\n\\newcommand{\\vx}{\\mathbf{x}}',
+      payload: { v: 1, kind: 'elements', elements: [el('m1', { html: '<p>$\\vx \\in \\R$</p>' })], fromSlideId: 'z', fromSlideIndex: 0, fromDeck: 'elsewhere' },
+    } as never);
+    expect(await pasteFromClipboard()).toBe(true);
+    const offer = toasts.find((t) => t.action);
+    expect(offer?.message).toMatch(/1 math macro/);
+    const conflict = toasts.find((t) => /\\R/.test(t.message) && !t.action);
+    expect(conflict).toBeTruthy();
+    offer!.action!.onClick();
+    expect(usePresentationStore.getState().presentation.config.mathPreamble)
+      .toBe('\\newcommand{\\R}{\\mathbb{R}}\n\\newcommand{\\vx}{\\mathbf{x}}');
+    toasts.forEach((t) => dismissToast(t.id));
+    unsub();
   });
 });

@@ -13,6 +13,7 @@ import { CLIP_VERSION, type EigendeckClip } from './clipboardModel';
 import { textElementClipboardHtml } from './elementClipboard';
 import { sanitizeHtml } from './sanitizeHtml';
 import { showToast } from './toasts';
+import { macrosToAdd } from './preambleMacros';
 import type { Slide, SlideElement } from '../types/presentation';
 
 type State = ReturnType<typeof usePresentationStore.getState>;
@@ -158,6 +159,7 @@ export async function pasteFromClipboard(): Promise<boolean> {
   if (!res) return false;
   const { pasteInternalClip } = await import('./pasteClip');
   pasteInternalClip(res.payload);
+  offerMacros(res.preamble, res.payload);
   if (res.missing > 0) {
     showToast({
       kind: 'warning',
@@ -167,6 +169,36 @@ export async function pasteFromClipboard(): Promise<boolean> {
     });
   }
   return true;
+}
+
+/** Offer the source deck's math macros that the pasted math needs (Task 3.5). */
+function offerMacros(sourcePreamble: string | null, payload: unknown): void {
+  const target = usePresentationStore.getState().presentation.config.mathPreamble || '';
+  const { add, conflicts } = macrosToAdd(sourcePreamble, target, payload);
+  if (add.length) {
+    const one = add.length === 1;
+    showToast({
+      kind: 'info',
+      ttl: 20000,
+      message: `The pasted math uses ${add.length} math macro${one ? '' : 's'} from the deck it came from. Add ${one ? 'its definition' : 'their definitions'} to this deck’s math preamble?`,
+      action: {
+        label: 'Add',
+        onClick: () => {
+          const st = usePresentationStore.getState();
+          const cur = st.presentation.config.mathPreamble || '';
+          st.updateConfig({ mathPreamble: (cur && !cur.endsWith('\n') ? cur + '\n' : cur) + add.join('\n') });
+        },
+      },
+    });
+  }
+  if (conflicts.length) {
+    const names = conflicts.map((n) => `\\${n}`);
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+    showToast({
+      kind: 'info',
+      message: `This deck already defines ${list} differently, so the pasted math uses this deck’s ${names.length === 1 ? 'definition' : 'definitions'}.`,
+    });
+  }
 }
 
 /** The right-click Paste: an Eigendeck copy pastes directly. A right-click has no
