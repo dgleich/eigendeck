@@ -47,7 +47,13 @@ impl Board for MemoryBoard {
         Ok(())
     }
     fn read(&self, format: Format) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.0.lock().unwrap().iter().find(|r| r.format == format).map(|r| r.data.clone()))
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.format == format)
+            .map(|r| r.data.clone()))
     }
 }
 
@@ -93,7 +99,12 @@ pub struct PasteResult {
 
 /// Build and write a copy. `image_reps` are an image element's own formats (its
 /// SVG or PDF and a PNG), which replace the picture for a single image copy.
-pub fn copy_core(board: &dyn Board, deck: &DeckKey, req: CopyRequest, image_reps: Vec<Rep>) -> Result<CopyInfo, String> {
+pub fn copy_core(
+    board: &dyn Board,
+    deck: &DeckKey,
+    req: CopyRequest,
+    image_reps: Vec<Rep>,
+) -> Result<CopyInfo, String> {
     let (refs, blob) = clipimport::collect_for_copy(deck, &req.payload, &req.element_ids)?;
     let blob_bytes = clipfmt::encode_blob(&blob);
     let env = ClipEnvelope {
@@ -105,33 +116,64 @@ pub fn copy_core(board: &dyn Board, deck: &DeckKey, req: CopyRequest, image_reps
         preamble: req.preamble,
         has_blob: blob_bytes.is_some(),
     };
-    let info = CopyInfo { assets: env.assets.len(), blob: env.has_blob };
-    let mut reps = vec![Rep { format: Format::Envelope, data: clipfmt::encode_envelope(&env) }];
+    let info = CopyInfo {
+        assets: env.assets.len(),
+        blob: env.has_blob,
+    };
+    let envelope = clipfmt::encode_envelope(&env);
+    if envelope.len() > clipfmt::ENVELOPE_LIMIT {
+        // A paste would refuse it, so do not replace the user's clipboard with it.
+        return Err("This is too large to copy.".into());
+    }
+    let mut reps = vec![Rep {
+        format: Format::Envelope,
+        data: envelope,
+    }];
     if let Some(b) = blob_bytes {
-        reps.push(Rep { format: Format::Assets, data: b });
+        reps.push(Rep {
+            format: Format::Assets,
+            data: b,
+        });
     }
     let has_image_png = image_reps.iter().any(|r| r.format == Format::Png);
     reps.extend(image_reps);
     if !has_image_png {
         if let Some(p) = req.picture.filter(|p| !p.is_empty()) {
-            reps.push(Rep { format: Format::Png, data: p });
+            reps.push(Rep {
+                format: Format::Png,
+                data: p,
+            });
         }
     }
     if let Some(t) = req.plain.filter(|t| !t.is_empty()) {
-        reps.push(Rep { format: Format::Text, data: t.into_bytes() });
+        reps.push(Rep {
+            format: Format::Text,
+            data: t.into_bytes(),
+        });
     }
     if let Some(h) = req.html.filter(|h| !h.is_empty()) {
-        reps.push(Rep { format: Format::Html, data: h.into_bytes() });
+        reps.push(Rep {
+            format: Format::Html,
+            data: h.into_bytes(),
+        });
     }
     board.write(reps)?;
     Ok(info)
 }
 
 pub fn peek_core(board: &dyn Board) -> Result<Option<PeekInfo>, String> {
-    let Some(bytes) = board.read(Format::Envelope)? else { return Ok(None) };
+    let Some(bytes) = board.read(Format::Envelope)? else {
+        return Ok(None);
+    };
     Ok(match clipfmt::decode_envelope(&bytes) {
-        Ok(env) => Some(PeekInfo { kind: Some(env.kind), newer: false }),
-        Err(ClipError::Newer(_)) => Some(PeekInfo { kind: None, newer: true }),
+        Ok(env) => Some(PeekInfo {
+            kind: Some(env.kind),
+            newer: false,
+        }),
+        Err(ClipError::Newer(_)) => Some(PeekInfo {
+            kind: None,
+            newer: true,
+        }),
         Err(e) => {
             eprintln!("[clip] ignoring the clipboard's Eigendeck data: {e}");
             None
@@ -149,7 +191,9 @@ pub fn paste_core(
     paste_identity: &str,
     source_of: impl Fn(&ClipSource) -> Option<DeckKey>,
 ) -> Result<Option<PasteResult>, String> {
-    let Some(bytes) = board.read(Format::Envelope)? else { return Ok(None) };
+    let Some(bytes) = board.read(Format::Envelope)? else {
+        return Ok(None);
+    };
     let env = match clipfmt::decode_envelope(&bytes) {
         Ok(e) => e,
         Err(e) => {
@@ -172,26 +216,46 @@ pub fn paste_core(
         None
     };
     let same_deck = env.source.paste_identity.as_deref() == Some(paste_identity);
-    let source = if same_deck { Some(target.clone()) } else { source_of(&env.source) };
+    let source = if same_deck {
+        Some(target.clone())
+    } else {
+        source_of(&env.source)
+    };
     let r = clipimport::import_for_paste(target, &env, blob.as_ref(), source.as_ref(), same_deck)?;
-    Ok(Some(PasteResult { kind: env.kind, payload: r.payload, missing: r.missing, preamble: env.preamble, same_deck }))
+    Ok(Some(PasteResult {
+        kind: env.kind,
+        payload: r.payload,
+        missing: r.missing,
+        preamble: env.preamble,
+        same_deck,
+    }))
 }
 
 /// A deck's identity token (config.deckToken).
 pub fn deck_token(deck: &DeckKey) -> Option<String> {
     storage::with_deck(deck, |c| {
-        c.query_row("SELECT value FROM presentation WHERE key = 'config'", [], |r| r.get::<_, String>(0))
+        c.query_row(
+            "SELECT value FROM presentation WHERE key = 'config'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
     })
     .ok()
     .and_then(|cfg| serde_json::from_str::<Value>(&cfg).ok())
-    .and_then(|v| v.get("deckToken").and_then(Value::as_str).map(str::to_string))
+    .and_then(|v| {
+        v.get("deckToken")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
 }
 
 /// The open deck the clip came from: one whose identity token matches. A deck that
 /// merely sits at the clip's old path is never used.
 pub fn open_source_deck(source: &ClipSource, open: &[DeckKey]) -> Option<DeckKey> {
     let token = source.deck_token.as_deref().filter(|t| !t.is_empty())?;
-    open.iter().find(|d| deck_token(d).as_deref() == Some(token)).cloned()
+    open.iter()
+        .find(|d| deck_token(d).as_deref() == Some(token))
+        .cloned()
 }
 
 /// The decks copied from in this run, by paste identity. A deck has no identity
@@ -204,53 +268,98 @@ pub struct CopiedFrom(std::collections::HashMap<String, (DeckKey, std::path::Pat
 impl CopiedFrom {
     pub fn note(&mut self, paste_identity: &str, deck: &DeckKey, path: Option<std::path::PathBuf>) {
         if let Some(path) = path {
-            self.0.insert(paste_identity.to_string(), (deck.clone(), path));
+            self.0
+                .insert(paste_identity.to_string(), (deck.clone(), path));
         }
     }
-    pub fn find(&self, source: &ClipSource, path_of: impl Fn(&DeckKey) -> Option<std::path::PathBuf>) -> Option<DeckKey> {
+    pub fn find(
+        &self,
+        source: &ClipSource,
+        path_of: impl Fn(&DeckKey) -> Option<std::path::PathBuf>,
+    ) -> Option<DeckKey> {
         let (deck, path) = self.0.get(source.paste_identity.as_deref()?)?;
         (path_of(deck).as_ref() == Some(path)).then(|| deck.clone())
     }
 }
 
-static COPIED_FROM: once_cell::sync::Lazy<std::sync::Mutex<CopiedFrom>> = once_cell::sync::Lazy::new(Default::default);
+static COPIED_FROM: once_cell::sync::Lazy<std::sync::Mutex<CopiedFrom>> =
+    once_cell::sync::Lazy::new(Default::default);
 
 /// An image element's own formats for other apps: its SVG, or its PDF and a PNG
 /// raster, or a PNG.
 fn image_reps(app: &tauri::AppHandle, deck: &DeckKey, payload: &Value) -> Vec<Rep> {
     let els = payload.get("elements").and_then(Value::as_array);
-    let Some([el]) = els.map(Vec::as_slice) else { return vec![] };
+    let Some([el]) = els.map(Vec::as_slice) else {
+        return vec![];
+    };
     if el.get("type").and_then(Value::as_str) != Some("image") {
         return vec![];
     }
-    let Some(id) = el.get("assetId").and_then(Value::as_str) else { return vec![] };
-    let Ok(bytes) = storage::db_get_asset_bytes_by_id(deck, id.to_string()) else { return vec![] };
+    let Some(id) = el.get("assetId").and_then(Value::as_str) else {
+        return vec![];
+    };
+    let Ok(bytes) = storage::db_get_asset_bytes_by_id(deck, id.to_string()) else {
+        return vec![];
+    };
     let mime = storage::with_deck(deck, |c| {
-        c.query_row("SELECT mime_type FROM assets WHERE asset_id = ?1 AND valid_to IS NULL", [id], |r| r.get::<_, Option<String>>(0))
+        c.query_row(
+            "SELECT mime_type FROM assets WHERE asset_id = ?1 AND valid_to IS NULL",
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
     })
     .ok()
     .flatten()
     .unwrap_or_default();
     match mime.as_str() {
-        "image/svg+xml" => vec![Rep { format: Format::Svg, data: bytes }],
+        "image/svg+xml" => vec![Rep {
+            format: Format::Svg,
+            data: bytes,
+        }],
         "application/pdf" => {
             let mut reps = Vec::new();
             if let Ok(png) = crate::pdf::render_first_page_png(app, &bytes, 1600, 1200) {
-                reps.push(Rep { format: Format::Png, data: png });
+                reps.push(Rep {
+                    format: Format::Png,
+                    data: png,
+                });
             }
-            reps.insert(0, Rep { format: Format::Pdf, data: bytes });
+            reps.insert(
+                0,
+                Rep {
+                    format: Format::Pdf,
+                    data: bytes,
+                },
+            );
             reps
         }
-        "image/png" => vec![Rep { format: Format::Png, data: bytes }],
-        _ => crate::clip::to_png(&bytes).map(|png| vec![Rep { format: Format::Png, data: png }]).unwrap_or_default(),
+        "image/png" => vec![Rep {
+            format: Format::Png,
+            data: bytes,
+        }],
+        _ => crate::clip::to_png(&bytes)
+            .map(|png| {
+                vec![Rep {
+                    format: Format::Png,
+                    data: png,
+                }]
+            })
+            .unwrap_or_default(),
     }
 }
 
 #[tauri::command]
-pub async fn clip_copy(app: tauri::AppHandle, window: tauri::WebviewWindow, request: CopyRequest) -> Result<CopyInfo, String> {
+pub async fn clip_copy(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: CopyRequest,
+) -> Result<CopyInfo, String> {
     let deck = crate::decks::deck_of(&window)?;
     if let Some(id) = request.source.paste_identity.as_deref() {
-        COPIED_FROM.lock().unwrap().note(id, &deck, crate::decks::open_deck_path(&deck));
+        COPIED_FROM
+            .lock()
+            .unwrap()
+            .note(id, &deck, crate::decks::open_deck_path(&deck));
     }
     let images = image_reps(&app, &deck, &request.payload);
     copy_core(&Native(app), &deck, request, images)
@@ -262,11 +371,24 @@ pub async fn clip_peek(app: tauri::AppHandle) -> Result<Option<PeekInfo>, String
 }
 
 #[tauri::command]
-pub async fn clip_paste(app: tauri::AppHandle, window: tauri::WebviewWindow, paste_identity: String) -> Result<Option<PasteResult>, String> {
+pub async fn clip_paste(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    paste_identity: String,
+) -> Result<Option<PasteResult>, String> {
     let target = crate::decks::deck_of(&window)?;
-    let open: Vec<DeckKey> = crate::decks::open_deck_paths().into_iter().map(|(d, _)| d).filter(|d| *d != target).collect();
+    let open: Vec<DeckKey> = crate::decks::open_deck_paths()
+        .into_iter()
+        .map(|(d, _)| d)
+        .filter(|d| *d != target)
+        .collect();
     paste_core(&Native(app), &target, &paste_identity, |s| {
-        open_source_deck(s, &open).or_else(|| COPIED_FROM.lock().unwrap().find(s, crate::decks::open_deck_path))
+        open_source_deck(s, &open).or_else(|| {
+            COPIED_FROM
+                .lock()
+                .unwrap()
+                .find(s, crate::decks::open_deck_path)
+        })
     })
 }
 
@@ -275,7 +397,9 @@ pub async fn clip_paste(app: tauri::AppHandle, window: tauri::WebviewWindow, pas
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn clip_debug_envelope(app: tauri::AppHandle) -> Result<Option<Value>, String> {
-    let Some(bytes) = crate::nativeclip::read(&app, Format::Envelope)? else { return Ok(None) };
+    let Some(bytes) = crate::nativeclip::read(&app, Format::Envelope)? else {
+        return Ok(None);
+    };
     let env = clipfmt::decode_envelope(&bytes).map_err(|e| e.to_string())?;
     let blob = crate::nativeclip::read(&app, Format::Assets)?.map(|b| b.len());
     let mut v = serde_json::to_value(env).map_err(|e| e.to_string())?;
@@ -288,7 +412,13 @@ pub async fn clip_debug_envelope(app: tauri::AppHandle) -> Result<Option<Value>,
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn clip_debug_write_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    crate::nativeclip::write(&app, vec![Rep { format: Format::Text, data: text.into_bytes() }])
+    crate::nativeclip::write(
+        &app,
+        vec![Rep {
+            format: Format::Text,
+            data: text.into_bytes(),
+        }],
+    )
 }
 
 #[cfg(test)]
@@ -309,21 +439,37 @@ mod tests {
         } else {
             json!([])
         };
-        storage::db_import_json_in(&d, json!({
-            "title": name, "config": { "deckToken": token },
-            "slides": [{ "id": "s1", "elements": [] }], "assets": assets,
-        }).to_string()).unwrap();
+        storage::db_import_json_in(
+            &d,
+            json!({
+                "title": name, "config": { "deckToken": token },
+                "slides": [{ "id": "s1", "elements": [] }], "assets": assets,
+            })
+            .to_string(),
+        )
+        .unwrap();
         d
     }
     fn assets(d: &DeckKey) -> i64 {
-        storage::with_deck(d, |c| c.query_row("SELECT COUNT(*) FROM assets WHERE valid_to IS NULL", [], |r| r.get(0))).unwrap()
+        storage::with_deck(d, |c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM assets WHERE valid_to IS NULL",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
     }
     fn request(identity: &str) -> CopyRequest {
         CopyRequest {
             kind: ClipKind::Elements,
             payload: json!({ "elements": [{ "id": "i1", "type": "image", "assetId": "a1" }] }),
             element_ids: vec!["i1".into()],
-            source: ClipSource { deck_token: Some("tok-a".into()), path: Some("/a.eigendeck".into()), paste_identity: Some(identity.into()) },
+            source: ClipSource {
+                deck_token: Some("tok-a".into()),
+                path: Some("/a.eigendeck".into()),
+                paste_identity: Some(identity.into()),
+            },
             preamble: Some("\\newcommand{\\R}{\\mathbb{R}}".into()),
             picture: Some(PNG.to_vec()),
             plain: Some("plain".into()),
@@ -336,12 +482,46 @@ mod tests {
         let mut copied = CopiedFrom::default();
         let path = std::path::PathBuf::from("/talks/a.eigendeck");
         copied.note("id-a", &DeckKey("deck-x".into()), Some(path.clone()));
-        let src = ClipSource { deck_token: None, path: None, paste_identity: Some("id-a".into()) };
-        assert_eq!(copied.find(&src, |_| Some(path.clone())), Some(DeckKey("deck-x".into())));
-        assert_eq!(copied.find(&src, |_| Some("/talks/b.eigendeck".into())), None, "the window now holds another deck");
+        let src = ClipSource {
+            deck_token: None,
+            path: None,
+            paste_identity: Some("id-a".into()),
+        };
+        assert_eq!(
+            copied.find(&src, |_| Some(path.clone())),
+            Some(DeckKey("deck-x".into()))
+        );
+        assert_eq!(
+            copied.find(&src, |_| Some("/talks/b.eigendeck".into())),
+            None,
+            "the window now holds another deck"
+        );
         assert_eq!(copied.find(&src, |_| None), None, "the window is closed");
-        let other = ClipSource { paste_identity: Some("id-z".into()), ..src };
+        let other = ClipSource {
+            paste_identity: Some("id-z".into()),
+            ..src
+        };
         assert_eq!(copied.find(&other, |_| Some(path.clone())), None);
+    }
+
+    #[test]
+    fn a_copy_too_large_to_paste_is_refused_and_leaves_the_clipboard_alone() {
+        let a = deck("huge", "tok-a", false);
+        let board = Memory::default();
+        board
+            .write(vec![Rep {
+                format: Format::Text,
+                data: b"before".to_vec(),
+            }])
+            .unwrap();
+        let mut req = request("id-a");
+        req.payload = json!({ "elements": [{ "id": "h1", "type": "html", "html": "x".repeat(clipfmt::ENVELOPE_LIMIT) }] });
+        req.element_ids = vec!["h1".into()];
+        assert!(copy_core(&board, &a, req, vec![]).is_err());
+        assert_eq!(
+            board.read(Format::Text).unwrap().as_deref(),
+            Some(&b"before"[..])
+        );
     }
 
     #[test]
@@ -349,20 +529,56 @@ mod tests {
         let a = deck("fmt", "tok-a", true);
         let board = Memory::default();
         let info = copy_core(&board, &a, request("id-a"), vec![]).unwrap();
-        assert_eq!(info, CopyInfo { assets: 1, blob: true });
+        assert_eq!(
+            info,
+            CopyInfo {
+                assets: 1,
+                blob: true
+            }
+        );
         let formats: Vec<Format> = board.0.lock().unwrap().iter().map(|r| r.format).collect();
-        assert_eq!(formats, [Format::Envelope, Format::Assets, Format::Png, Format::Text, Format::Html]);
-        assert_eq!(peek_core(&board).unwrap(), Some(PeekInfo { kind: Some(ClipKind::Elements), newer: false }));
+        assert_eq!(
+            formats,
+            [
+                Format::Envelope,
+                Format::Assets,
+                Format::Png,
+                Format::Text,
+                Format::Html
+            ]
+        );
+        assert_eq!(
+            peek_core(&board).unwrap(),
+            Some(PeekInfo {
+                kind: Some(ClipKind::Elements),
+                newer: false
+            })
+        );
     }
 
     #[test]
     fn an_image_copy_offers_its_own_formats_instead_of_the_picture() {
         let a = deck("img", "tok-a", true);
         let board = Memory::default();
-        let own = vec![Rep { format: Format::Svg, data: b"<svg/>".to_vec() }, Rep { format: Format::Png, data: b"own".to_vec() }];
+        let own = vec![
+            Rep {
+                format: Format::Svg,
+                data: b"<svg/>".to_vec(),
+            },
+            Rep {
+                format: Format::Png,
+                data: b"own".to_vec(),
+            },
+        ];
         copy_core(&board, &a, request("id-a"), own).unwrap();
-        assert_eq!(board.read(Format::Png).unwrap().as_deref(), Some(&b"own"[..]));
-        assert_eq!(board.read(Format::Svg).unwrap().as_deref(), Some(&b"<svg/>"[..]));
+        assert_eq!(
+            board.read(Format::Png).unwrap().as_deref(),
+            Some(&b"own"[..])
+        );
+        assert_eq!(
+            board.read(Format::Svg).unwrap().as_deref(),
+            Some(&b"<svg/>"[..])
+        );
     }
 
     #[test]
@@ -374,7 +590,10 @@ mod tests {
         assert!(r.same_deck);
         assert_eq!((r.missing, assets(&a)), (0, 1));
         assert_eq!(r.payload["elements"][0]["assetId"], "a1");
-        assert_eq!(r.preamble.as_deref(), Some("\\newcommand{\\R}{\\mathbb{R}}"));
+        assert_eq!(
+            r.preamble.as_deref(),
+            Some("\\newcommand{\\R}{\\mathbb{R}}")
+        );
     }
 
     #[test]
@@ -393,7 +612,12 @@ mod tests {
         let a = deck("fresh", "tok-a", true);
         let board = Memory::default();
         copy_core(&board, &a, request("id-a"), vec![]).unwrap();
-        board.write(vec![Rep { format: Format::Text, data: b"another app".to_vec() }]).unwrap();
+        board
+            .write(vec![Rep {
+                format: Format::Text,
+                data: b"another app".to_vec(),
+            }])
+            .unwrap();
         assert_eq!(peek_core(&board).unwrap(), None);
         assert_eq!(paste_core(&board, &a, "id-a", |_| None).unwrap(), None);
     }
@@ -403,15 +627,37 @@ mod tests {
         let a = deck("newer", "tok-a", true);
         let board = Memory::default();
         let mut env = serde_json::to_value(ClipEnvelope {
-            v: clipfmt::VERSION, kind: ClipKind::Elements, payload: json!({}), source: ClipSource::default(),
-            assets: vec![], preamble: None, has_blob: false,
-        }).unwrap();
+            v: clipfmt::VERSION,
+            kind: ClipKind::Elements,
+            payload: json!({}),
+            source: ClipSource::default(),
+            assets: vec![],
+            preamble: None,
+            has_blob: false,
+        })
+        .unwrap();
         env["v"] = json!(clipfmt::VERSION + 1);
-        board.write(vec![Rep { format: Format::Envelope, data: env.to_string().into_bytes() }]).unwrap();
-        assert_eq!(peek_core(&board).unwrap(), Some(PeekInfo { kind: None, newer: true }));
+        board
+            .write(vec![Rep {
+                format: Format::Envelope,
+                data: env.to_string().into_bytes(),
+            }])
+            .unwrap();
+        assert_eq!(
+            peek_core(&board).unwrap(),
+            Some(PeekInfo {
+                kind: None,
+                newer: true
+            })
+        );
         assert_eq!(paste_core(&board, &a, "id-a", |_| None).unwrap(), None);
 
-        board.write(vec![Rep { format: Format::Envelope, data: b"{broken".to_vec() }]).unwrap();
+        board
+            .write(vec![Rep {
+                format: Format::Envelope,
+                data: b"{broken".to_vec(),
+            }])
+            .unwrap();
         assert_eq!(peek_core(&board).unwrap(), None);
         assert_eq!(paste_core(&board, &a, "id-a", |_| None).unwrap(), None);
     }
@@ -424,7 +670,10 @@ mod tests {
         copy_core(&board, &a, request("id-a"), vec![]).unwrap();
         {
             let mut reps = board.0.lock().unwrap();
-            let blob = reps.iter_mut().find(|r| r.format == Format::Assets).unwrap();
+            let blob = reps
+                .iter_mut()
+                .find(|r| r.format == Format::Assets)
+                .unwrap();
             let n = blob.data.len();
             blob.data[n - 1] ^= 0xff; // flip a byte of the image
         }
@@ -436,10 +685,20 @@ mod tests {
     fn the_source_deck_is_found_by_its_token_never_by_path() {
         let a = deck("tok-src", "tok-a", true);
         let other = deck("tok-other", "tok-z", true);
-        let src = ClipSource { deck_token: Some("tok-a".into()), path: Some("/somewhere".into()), paste_identity: None };
+        let src = ClipSource {
+            deck_token: Some("tok-a".into()),
+            path: Some("/somewhere".into()),
+            paste_identity: None,
+        };
         assert_eq!(open_source_deck(&src, &[other.clone(), a.clone()]), Some(a));
         assert_eq!(open_source_deck(&src, &[other]), None);
-        let no_token = ClipSource { deck_token: None, ..src };
-        assert_eq!(open_source_deck(&no_token, &[deck("tok-x", "", true)]), None);
+        let no_token = ClipSource {
+            deck_token: None,
+            ..src
+        };
+        assert_eq!(
+            open_source_deck(&no_token, &[deck("tok-x", "", true)]),
+            None
+        );
     }
 }

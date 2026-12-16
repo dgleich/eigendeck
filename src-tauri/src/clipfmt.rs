@@ -97,7 +97,9 @@ pub enum ClipError {
 impl std::fmt::Display for ClipError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ClipError::Newer(v) => write!(f, "clipboard format {v} is newer than this Eigendeck reads"),
+            ClipError::Newer(v) => {
+                write!(f, "clipboard format {v} is newer than this Eigendeck reads")
+            }
             ClipError::Malformed(m) => write!(f, "malformed clipboard data: {m}"),
             ClipError::TooLarge => write!(f, "clipboard data is too large"),
             ClipError::HashMismatch(id) => write!(f, "asset {id} does not match its hash"),
@@ -107,7 +109,10 @@ impl std::fmt::Display for ClipError {
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub fn encode_envelope(env: &ClipEnvelope) -> Vec<u8> {
@@ -119,12 +124,17 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<ClipEnvelope, ClipError> {
         return Err(ClipError::TooLarge);
     }
     // Read the version first, so a newer format is reported rather than misread.
-    let raw: Value = serde_json::from_slice(bytes).map_err(|e| ClipError::Malformed(e.to_string()))?;
-    let v = raw.get("v").and_then(Value::as_u64).ok_or_else(|| ClipError::Malformed("no version".into()))?;
+    let raw: Value =
+        serde_json::from_slice(bytes).map_err(|e| ClipError::Malformed(e.to_string()))?;
+    let v = raw
+        .get("v")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ClipError::Malformed("no version".into()))?;
     if v > VERSION as u64 {
         return Err(ClipError::Newer(v as u32));
     }
-    let env: ClipEnvelope = serde_json::from_value(raw).map_err(|e| ClipError::Malformed(e.to_string()))?;
+    let env: ClipEnvelope =
+        serde_json::from_value(raw).map_err(|e| ClipError::Malformed(e.to_string()))?;
     for a in &env.assets {
         if a.id.is_empty() || a.hash.len() != 64 {
             return Err(ClipError::Malformed(format!("asset reference {:?}", a.id)));
@@ -183,7 +193,13 @@ pub fn encode_blob(blob: &ClipBlob) -> Option<Vec<u8>> {
             .iter()
             .map(|p| {
                 let (offset, len) = put(&p.png, &mut data);
-                BlobHeaderPreview { variant: p.variant.clone(), width: p.width, height: p.height, offset, len }
+                BlobHeaderPreview {
+                    variant: p.variant.clone(),
+                    width: p.width,
+                    height: p.height,
+                    offset,
+                    len,
+                }
             })
             .collect();
         header.assets.push(BlobHeaderAsset {
@@ -217,8 +233,8 @@ pub fn decode_blob(bytes: &[u8], env: &ClipEnvelope) -> Result<ClipBlob, ClipErr
     if head_len > HEADER_LIMIT || 12 + head_len > bytes.len() {
         return Err(ClipError::Malformed("blob header length".into()));
     }
-    let header: BlobHeader =
-        serde_json::from_slice(&bytes[12..12 + head_len]).map_err(|e| ClipError::Malformed(e.to_string()))?;
+    let header: BlobHeader = serde_json::from_slice(&bytes[12..12 + head_len])
+        .map_err(|e| ClipError::Malformed(e.to_string()))?;
     let data = &bytes[12 + head_len..];
     let slice = |offset: u64, len: u64| -> Result<&[u8], ClipError> {
         let (o, l) = (offset as usize, len as usize);
@@ -229,28 +245,49 @@ pub fn decode_blob(bytes: &[u8], env: &ClipEnvelope) -> Result<ClipBlob, ClipErr
     };
     let mut out = ClipBlob::default();
     for a in header.assets {
-        let listed = env
-            .assets
-            .iter()
-            .find(|r| r.id == a.id)
-            .ok_or_else(|| ClipError::Malformed(format!("blob asset {} is not in the envelope", a.id)))?;
+        let listed = env.assets.iter().find(|r| r.id == a.id).ok_or_else(|| {
+            ClipError::Malformed(format!("blob asset {} is not in the envelope", a.id))
+        })?;
         let bytes = slice(a.offset, a.len)?;
+        // Each asset is checked on its own: one that fails is left out, and the
+        // paste counts it missing, while the rest still come along.
         let hash = sha256_hex(bytes);
         if hash != a.hash || hash != listed.hash {
-            return Err(ClipError::HashMismatch(a.id));
+            eprintln!(
+                "[clip] leaving out asset {}: {}",
+                a.id,
+                ClipError::HashMismatch(a.id.clone())
+            );
+            continue;
         }
         if a.mime != listed.mime || !bytes_match_type(&a.mime, bytes) {
-            return Err(ClipError::TypeMismatch(a.id));
+            eprintln!(
+                "[clip] leaving out asset {}: {}",
+                a.id,
+                ClipError::TypeMismatch(a.id.clone())
+            );
+            continue;
         }
         let mut previews = Vec::new();
         for p in a.previews {
             let png = slice(p.offset, p.len)?;
             if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err(ClipError::TypeMismatch(format!("{} preview", a.id)));
+                continue; // a bad cached preview is rebuilt from the asset
             }
-            previews.push(Preview { variant: p.variant, width: p.width, height: p.height, png: png.to_vec() });
+            previews.push(Preview {
+                variant: p.variant,
+                width: p.width,
+                height: p.height,
+                png: png.to_vec(),
+            });
         }
-        out.assets.push(BlobAsset { id: a.id, hash, mime: a.mime, data: bytes.to_vec(), previews });
+        out.assets.push(BlobAsset {
+            id: a.id,
+            hash,
+            mime: a.mime,
+            data: bytes.to_vec(),
+            previews,
+        });
     }
     Ok(out)
 }
@@ -259,7 +296,11 @@ pub fn decode_blob(bytes: &[u8], env: &ClipEnvelope) -> Result<ClipBlob, ClipErr
 /// `application/octet-stream` are refused.
 pub fn bytes_match_type(mime: &str, b: &[u8]) -> bool {
     let at = |i: usize, s: &[u8]| b.len() >= i + s.len() && &b[i..i + s.len()] == s;
-    let text = || std::str::from_utf8(b).ok().map(|s| s.trim_start_matches('\u{feff}').trim_start());
+    let text = || {
+        std::str::from_utf8(b)
+            .ok()
+            .map(|s| s.trim_start_matches('\u{feff}').trim_start())
+    };
     let base = mime.split(';').next().unwrap_or("").trim();
     match base {
         "image/png" => at(0, b"\x89PNG\r\n\x1a\n"),
@@ -268,7 +309,13 @@ pub fn bytes_match_type(mime: &str, b: &[u8]) -> bool {
         "image/webp" => at(0, b"RIFF") && at(8, b"WEBP"),
         "image/tiff" => at(0, b"II*\0") || at(0, b"MM\0*"),
         "image/heic" | "image/heif" => at(4, b"ftyp"),
-        "image/svg+xml" => text().is_some_and(|s| s.chars().take(8192).collect::<String>().to_ascii_lowercase().contains("<svg")),
+        "image/svg+xml" => text().is_some_and(|s| {
+            s.chars()
+                .take(8192)
+                .collect::<String>()
+                .to_ascii_lowercase()
+                .contains("<svg")
+        }),
         "application/pdf" => at(0, b"%PDF-"),
         "video/mp4" | "video/quicktime" | "video/x-m4v" => {
             at(4, b"ftyp") || at(4, b"moov") || at(4, b"wide") || at(4, b"mdat") || at(4, b"free")
@@ -276,9 +323,18 @@ pub fn bytes_match_type(mime: &str, b: &[u8]) -> bool {
         "video/webm" => at(0, b"\x1a\x45\xdf\xa3"),
         "video/ogg" => at(0, b"OggS"),
         "text/vtt" => text().is_some_and(|s| s.starts_with("WEBVTT")),
-        "text/html" | "text/plain" => text().is_some(),
-        "application/json" | "application/x-ipynb+json" | "application/x-ipynb"
-        | "application/x-eigendeck-overlay+json" | "application/eigendeck-vars+json" => {
+        "text/html"
+        | "text/plain"
+        | "text/css"
+        | "text/csv"
+        | "text/markdown"
+        | "text/javascript"
+        | "application/javascript" => text().is_some(),
+        "application/json"
+        | "application/x-ipynb+json"
+        | "application/x-ipynb"
+        | "application/x-eigendeck-overlay+json"
+        | "application/eigendeck-vars+json" => {
             text().is_some_and(|s| s.starts_with('{') || s.starts_with('['))
         }
         "application/octet-stream" => true,
@@ -296,8 +352,21 @@ mod tests {
     fn asset(id: &str, mime: &str, data: &[u8]) -> (AssetRef, BlobAsset) {
         let hash = sha256_hex(data);
         (
-            AssetRef { id: id.into(), hash: hash.clone(), mime: mime.into(), size: data.len() as u64, path: None, owner: None },
-            BlobAsset { id: id.into(), hash, mime: mime.into(), data: data.to_vec(), previews: vec![] },
+            AssetRef {
+                id: id.into(),
+                hash: hash.clone(),
+                mime: mime.into(),
+                size: data.len() as u64,
+                path: None,
+                owner: None,
+            },
+            BlobAsset {
+                id: id.into(),
+                hash,
+                mime: mime.into(),
+                data: data.to_vec(),
+                previews: vec![],
+            },
         )
     }
 
@@ -306,7 +375,11 @@ mod tests {
             v: VERSION,
             kind: ClipKind::Elements,
             payload: json!({ "elements": [{ "id": "e1", "type": "image", "assetId": "a1" }] }),
-            source: ClipSource { deck_token: Some("tok".into()), path: Some("/d/a.eigendeck".into()), paste_identity: Some("pid".into()) },
+            source: ClipSource {
+                deck_token: Some("tok".into()),
+                path: Some("/d/a.eigendeck".into()),
+                paste_identity: Some("pid".into()),
+            },
             assets: refs,
             preamble: Some("\\newcommand{\\R}{\\mathbb{R}}".into()),
             has_blob: true,
@@ -316,11 +389,19 @@ mod tests {
     #[test]
     fn envelope_and_blob_round_trip() {
         let (r, mut b) = asset("a1", "image/png", PNG);
-        b.previews.push(Preview { variant: "_".into(), width: 10, height: 8, png: PNG.to_vec() });
+        b.previews.push(Preview {
+            variant: "_".into(),
+            width: 10,
+            height: 8,
+            png: PNG.to_vec(),
+        });
         let env = envelope(vec![r]);
         assert_eq!(decode_envelope(&encode_envelope(&env)).unwrap(), env);
         let blob = ClipBlob { assets: vec![b] };
-        assert_eq!(decode_blob(&encode_blob(&blob).unwrap(), &env).unwrap(), blob);
+        assert_eq!(
+            decode_blob(&encode_blob(&blob).unwrap(), &env).unwrap(),
+            blob
+        );
     }
 
     #[test]
@@ -328,17 +409,32 @@ mod tests {
         let mut v = serde_json::to_value(envelope(vec![])).unwrap();
         v["v"] = json!(VERSION + 1);
         v["kind"] = json!("something-new");
-        assert_eq!(decode_envelope(v.to_string().as_bytes()), Err(ClipError::Newer(VERSION + 1)));
+        assert_eq!(
+            decode_envelope(v.to_string().as_bytes()),
+            Err(ClipError::Newer(VERSION + 1))
+        );
     }
 
     #[test]
     fn malformed_and_oversized_envelopes_are_refused() {
-        assert!(matches!(decode_envelope(b"{not json"), Err(ClipError::Malformed(_))));
-        assert!(matches!(decode_envelope(br#"{"kind":"elements"}"#), Err(ClipError::Malformed(_))));
+        assert!(matches!(
+            decode_envelope(b"{not json"),
+            Err(ClipError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_envelope(br#"{"kind":"elements"}"#),
+            Err(ClipError::Malformed(_))
+        ));
         let mut bad = serde_json::to_value(envelope(vec![])).unwrap();
         bad["assets"] = json!([{ "id": "a1", "hash": "short", "mime": "image/png", "size": 1 }]);
-        assert!(matches!(decode_envelope(bad.to_string().as_bytes()), Err(ClipError::Malformed(_))));
-        assert_eq!(decode_envelope(&vec![b' '; ENVELOPE_LIMIT + 1]), Err(ClipError::TooLarge));
+        assert!(matches!(
+            decode_envelope(bad.to_string().as_bytes()),
+            Err(ClipError::Malformed(_))
+        ));
+        assert_eq!(
+            decode_envelope(&vec![b' '; ENVELOPE_LIMIT + 1]),
+            Err(ClipError::TooLarge)
+        );
     }
 
     #[test]
@@ -347,31 +443,42 @@ mod tests {
         b.data = vec![0; BLOB_LIMIT + 1];
         assert!(encode_blob(&ClipBlob { assets: vec![b] }).is_none());
         let env = envelope(vec![]);
-        assert_eq!(decode_blob(&vec![0u8; BLOB_LIMIT + HEADER_LIMIT + 13], &env), Err(ClipError::TooLarge));
+        assert_eq!(
+            decode_blob(&vec![0u8; BLOB_LIMIT + HEADER_LIMIT + 13], &env),
+            Err(ClipError::TooLarge)
+        );
     }
 
     #[test]
-    fn a_blob_asset_must_match_its_hash_and_its_type() {
+    fn each_blob_asset_must_match_its_hash_and_type_or_is_left_out() {
+        let (r0, b0) = asset("a0", "image/png", PNG);
         // Hash: the bytes differ from what the envelope promised.
-        let (r, _) = asset("a1", "image/png", PNG);
+        let (r1, _) = asset("a1", "image/png", PNG);
         let (_, tampered) = asset("a1", "image/png", b"\x89PNG\r\n\x1a\nother-bytes");
-        let env = envelope(vec![r]);
-        let bytes = encode_blob(&ClipBlob { assets: vec![tampered] }).unwrap();
-        assert_eq!(decode_blob(&bytes, &env), Err(ClipError::HashMismatch("a1".into())));
-
         // Type: bytes that are not a PNG declared as one.
-        let html = b"<script>alert(1)</script>";
-        let (r, b) = asset("a2", "image/png", html);
-        let env = envelope(vec![r]);
-        assert_eq!(
-            decode_blob(&encode_blob(&ClipBlob { assets: vec![b] }).unwrap(), &env),
-            Err(ClipError::TypeMismatch("a2".into()))
-        );
+        let (r2, b2) = asset("a2", "image/png", b"<script>alert(1)</script>");
+        // A stylesheet the CLI stored with a demo is fine.
+        let (r3, b3) = asset("a3", "text/css", b"body { color: red }");
+        let env = envelope(vec![r0, r1, r2, r3]);
+        let bytes = encode_blob(&ClipBlob {
+            assets: vec![b0, tampered, b2, b3],
+        })
+        .unwrap();
+        let kept: Vec<String> = decode_blob(&bytes, &env)
+            .unwrap()
+            .assets
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(kept, ["a0", "a3"]);
 
-        // An asset the envelope does not list.
+        // An asset the envelope does not list makes the whole blob suspect.
         let (_, b) = asset("stray", "image/png", PNG);
         let env = envelope(vec![]);
-        assert!(matches!(decode_blob(&encode_blob(&ClipBlob { assets: vec![b] }).unwrap(), &env), Err(ClipError::Malformed(_))));
+        assert!(matches!(
+            decode_blob(&encode_blob(&ClipBlob { assets: vec![b] }).unwrap(), &env),
+            Err(ClipError::Malformed(_))
+        ));
     }
 
     #[test]
@@ -379,8 +486,14 @@ mod tests {
         let (r, b) = asset("a1", "image/png", PNG);
         let env = envelope(vec![r]);
         let bytes = encode_blob(&ClipBlob { assets: vec![b] }).unwrap();
-        assert!(matches!(decode_blob(&bytes[..bytes.len() - 3], &env), Err(ClipError::Malformed(_))));
-        assert!(matches!(decode_blob(b"PK\x03\x04 a zip", &env), Err(ClipError::Malformed(_))));
+        assert!(matches!(
+            decode_blob(&bytes[..bytes.len() - 3], &env),
+            Err(ClipError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_blob(b"PK\x03\x04 a zip", &env),
+            Err(ClipError::Malformed(_))
+        ));
     }
 
     #[test]
@@ -390,7 +503,11 @@ mod tests {
             ("image/jpeg", b"\xff\xd8\xff\xe0rest", true),
             ("image/gif", b"GIF89a....", true),
             ("image/webp", b"RIFF\0\0\0\0WEBPVP8 ", true),
-            ("image/svg+xml", b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>", true),
+            (
+                "image/svg+xml",
+                b"<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                true,
+            ),
             ("image/svg+xml", b"<html>not svg</html>", false),
             ("application/pdf", b"%PDF-1.7\n", true),
             ("video/mp4", b"\0\0\0\x20ftypisom", true),
