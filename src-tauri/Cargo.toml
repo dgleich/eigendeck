@@ -31,7 +31,7 @@ mac-toolbar = []
 [build-dependencies]
 # 2.7+ finds the target dir under Cargo 1.100's build-dir layout, so bundled
 # resources (pdfium) land next to dev binaries (#211).
-tauri-build = { version = "2.7", features = [] }
+tauri-build = { version = "2.8", features = [] }
 # Download pdfium prebuilt dylib at build time (see build.rs).
 ureq = { version = "2", default-features = false, features = ["tls"] }
 flate2 = "1"
@@ -44,7 +44,7 @@ sha2 = "0.10"   # verify the pdfium download against a pinned SHA-256 (#147)
 # a 5 s timeout, every time it creates a window. Where the portal never answers, each
 # window opened 5 s late and the presenter's ready handshake timed out (#213). The
 # app has no dark mode (App.css pins color-scheme: light), so nothing is lost.
-tauri = { version = "2.12", default-features = false, features = ["wry", "compression", "common-controls-v6", "dynamic-acl", "x11", "devtools"] }
+tauri = { version = "2.13", default-features = false, features = ["wry", "compression", "common-controls-v6", "dynamic-acl", "x11", "devtools"] }
 # Loopback HTTP shim that hosts the YouTube embed so the packaged app (origin
 # tauri://localhost) can present YouTube. See src/youtube_shim.rs + docs/youtube-embed-shim.md.
 tiny_http = "0.12"
@@ -56,8 +56,8 @@ rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 base64 = "0.21"
-tauri-plugin-dialog = "2.8"
-tauri-plugin-fs = { version = "2.7", features = ["watch"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-fs = { version = "2.8", features = ["watch"] }
 notify = "6"
 tauri-plugin-single-instance = "2.5"
 # PDF rendering via Google's pdfium (bundled dylib loaded at runtime).
