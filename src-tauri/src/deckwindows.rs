@@ -22,6 +22,9 @@ static PENDING_OPEN: Lazy<Mutex<HashMap<String, String>>> =
 
 /// The deck window most recently in front: it receives opens from outside the app.
 static LAST_FOCUSED: Lazy<Mutex<String>> = Lazy::new(|| Mutex::new("main".into()));
+/// Deck windows, most recently focused first: a slide dragged over overlapping
+/// windows lands in the one in front (slidedrag.rs).
+static FOCUS_ORDER: Lazy<Mutex<Vec<String>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
 pub fn set_pending(label: &str, path: String) {
     PENDING_OPEN.lock().unwrap().insert(label.to_string(), path);
@@ -65,8 +68,16 @@ pub fn take_restore_notes(window: tauri::WebviewWindow) -> Vec<String> {
 pub fn note_focused(label: &str) {
     // A presenter or Security window in front stands for its own deck.
     if let Ok(deck) = decks::deck_of_label(label) {
+        let mut order = FOCUS_ORDER.lock().unwrap();
+        order.retain(|l| *l != deck.0);
+        order.insert(0, deck.0.clone());
         *LAST_FOCUSED.lock().unwrap() = deck.0;
     }
+}
+
+/// Deck window labels, most recently focused first (closed ones may linger).
+pub fn focus_order() -> Vec<String> {
+    FOCUS_ORDER.lock().unwrap().clone()
 }
 
 /// A deck window's title (MW-4): the file name without .eigendeck, plus the folder

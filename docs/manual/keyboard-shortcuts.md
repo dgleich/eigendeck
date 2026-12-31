@@ -21,7 +21,9 @@ this list says **⌘**.
 | Shortcut | Action |
 |---|---|
 | ⌘⇧N | New slide |
-| ⌘D | Duplicate (slide, or the selected element) |
+| ⌘D | Duplicate the slide (with the slide list focused), or the selected element |
+| ⌘C / ⌘X / ⌘V | Copy, cut or paste the slide (cut needs the slide list focused) |
+| Option-drag | Copy a slide in the slide list (Ctrl-drag on Windows and Linux) |
 | ↑ / ↓ | Previous / next slide (when nothing on the canvas is selected) |
 
 ## Editing elements
@@ -33,7 +35,9 @@ this list says **⌘**.
 | ⇧ + Arrow | Nudge 10px |
 | ⌘] / ⌘[ | Bring forward / send backward |
 | ⌘⇧] / ⌘⇧[ | Bring to front / send to back |
-| ⌘C | Copy the selected element |
+| ⌘C | Copy the selected element(s) |
+| ⌘X | Cut the selected element(s) |
+| ⌘V | Paste |
 | ⌘D | Duplicate the selected element |
 | Delete / Backspace | Delete the selected element |
 | Esc | Deselect (back to the slide) |
@@ -51,7 +55,7 @@ this list says **⌘**.
 
 | Shortcut | Action |
 |---|---|
-| ⌘D | Duplicate the selected element(s) or slide (in place) |
+| ⌘D | Duplicate the selected element(s), or the slide when the slide list has focus (in place) |
 
 ## View and presenting
 

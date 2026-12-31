@@ -153,7 +153,8 @@ present    →  advancing slide animates A → A' (shared linkId L)
 > never joins or links by a shared id. Cmd+D (same-slide duplicate)
 > stays a detached copy. The link targets the source slide by its **id**,
 > captured at copy time, so reordering slides between copy and paste doesn't
-> mislink.
+> mislink. Images follow the same rules as every other element: until the native
+> clipboard (#217), an image paste took its own path and never joined a group.
 >
 > **Copy carries type-specific state too.** After creating each copy, paste and
 > Cmd+D call `runCopyHook(source, copy)` (`elementLifecycle.ts`); the notebook

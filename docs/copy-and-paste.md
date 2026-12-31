@@ -4,6 +4,12 @@
 > copy/paste desync bugs traced to a single root cause: **two clipboards that
 > fall out of sync.** This doc defines the target model (one clipboard, many
 > representations, private flavor read first) and the paste/styling rules.
+>
+> **Update 2026-12-16 (#217).** The private flavor no longer rides inside
+> `text/html`. Rust writes real private clipboard formats, an envelope and a blob
+> carrying every asset the copy uses, in one write with the public formats. The
+> decision and styling rules below are unchanged. `docs/clipboard-formats.md` is
+> the reference for the formats; this doc keeps the reasoning.
 
 ## Motivation — the bug class
 
@@ -62,19 +68,19 @@ Researched across Keynote, PowerPoint, Google Slides, Figma, Illustrator/InDesig
 **Retire `clipboardRef`.** On every copy, write to the system clipboard in one
 operation:
 
-- **Private Eigendeck flavor** — the copied element(s)/slide as JSON, base64,
-  embedded in the `text/html` payload behind our existing marker
-  (`data-eigendeck-copy` — extend it from a bare marker to a carrier:
-  `<div data-eigendeck-copy="v2" data-eigendeck-json="<base64>">…</div>`). This
-  is the high-fidelity flavor and is read **first** on paste. (WebKit/Tauri has
-  no web-custom-format support yet, so we ride inside `text/html` like Figma. If
-  we later route copy through Rust `NSPasteboard`, promote this to a real custom
-  UTI so it stops leaking into plain-text editors.)
+- **Private Eigendeck formats** — `dev.eigendeck.clip.v1`, the copied
+  element(s)/slide as JSON with the source deck's identity and preamble, and
+  `dev.eigendeck.clip-assets.v1`, the bytes of every asset the copy uses. These
+  are the high-fidelity flavor and are read **first** on paste. Rust writes them
+  through `NSPasteboard`, the GTK clipboard, or registered Windows formats, so
+  they never leak into plain-text editors. (Until #217 they rode inside
+  `text/html` as base64, like Figma's; a paste still reads that form from an
+  older Eigendeck.)
 - **`text/html`** — the visible, sanitizer-allowlisted markup (for pasting into
   other apps and as the styled fallback).
 - **`text/plain`** — the text, for plain destinations.
-- **image** (asset-bearing elements only) — a raster/vector rendering for
-  external apps.
+- **a picture** — the selection or slide rendered as a PNG; a single image
+  element offers its own image instead.
 
 On paste we **read live from the clipboard**, private flavor first. No separate
 buffer to invalidate ⇒ the stale-paste / nothing-pastes / accidental-duplicate
@@ -83,41 +89,22 @@ bugs cannot occur by construction.
 ### What goes on the clipboard, per copyable thing
 
 The **private flavor is universal**: EVERY copy (any element type, multi-select,
-or slide) writes the element/slide JSON (base64 in `text/html` via
-`encodeClipHtml`). That is what makes in-app paste full-fidelity and *linkable*.
-The **public flavor is type-specific** (what foreign apps get). The one iron rule
-that prevents the bug class: **the public flavor must NEVER clobber the private
-flavor** — they coexist on one clipboard (the image/arboard bug below).
+or slide) writes the element/slide JSON and every asset it uses, so in-app paste is
+full-fidelity and *linkable*, and a paste into another deck brings the files. The
+**public flavor is type-specific** (what foreign apps get). Both go out in one
+clipboard write, so neither can clobber the other.
 
-| Copyable | Private flavor (in-app, always) | Public flavor (foreign apps) |
-|---|---|---|
-| **text** | element JSON | `text/html` (styled, deck-rendered) + `text/plain` |
-| **html** (#137) | element JSON | `text/html` = the element's raw source + `text/plain` |
-| **image** (raster/svg/pdf) | element JSON (assetId ref) **+ the asset bytes** (Rust internal clip, staleness-checked) — carried so cross-deck paste re-stores them | the actual image (`image/png` / `image/svg+xml` / `application/pdf`) written by Rust — **must not overwrite the private `text/html`** |
-| **arrow** | element JSON | none (nothing meaningful to a foreign app) |
-| **cover** | element JSON | none |
-| **video** (file) | element JSON (assetId) + bytes (like image) | the video file / `image/png` poster (best-effort) |
-| **video** (embed: YouTube/Vimeo/…) | element JSON (the URL) | `text/plain` = the source URL |
-| **notebook** | element JSON (assetId) + bytes | `text/plain` = the notebook source (best-effort) |
-| **demo / demo-piece** | element JSON (assetId, piece) + bytes | none (or `text/plain` = the demo HTML source) |
-| **multi-selection** | elements JSON (array) | concatenated `text/plain` of the text-ish members |
-| **slide** | slide JSON | none (a slide isn't a foreign-app object) |
+| Copyable | Public flavor (foreign apps) |
+|---|---|
+| **text** | a picture, `text/plain`, and `text/html` (styled, deck-rendered, math as SVG, marked) |
+| **html** (#137) | a picture, `text/plain`, and `text/html` = the element's source, sanitized |
+| **image** (raster/svg/pdf) | its own image: PNG for a raster, the SVG for an SVG, the PDF plus a PNG of its first page for a PDF |
+| **arrow, cover, video, notebook, demo, demo-piece** | a picture of the element |
+| **multi-selection** | a picture of the selection, and the `text/plain` of its text and html members |
+| **slide** | a picture of the slide, and the `text/plain` of its text and html members |
 
-Notes:
-- **The image/arboard clobber (the bug this table exists to prevent):** writing
-  the image bytes to the OS clipboard (Rust `arboard`) *replaces* the clipboard,
-  wiping the browser's `text/html` private flavor set on the same copy. So an
-  image paste lost its link metadata and fell to the asset-only path (no link).
-  Fix: the private flavor for asset elements lives in the **Rust internal clip's
-  payload** (element JSON + link metadata: source slide id, source element id,
-  syncId), so paste re-resolves the link from there — OR the Rust write publishes
-  the private `text/html` *alongside* the image (both survive). Either way the
-  invariant holds: an asset copy still carries its private flavor.
-- **Asset bytes** (image/video-file/notebook/demo) travel via the staleness-
-  checked Rust internal clip so cross-deck paste re-stores them into the target
-  deck with a fresh assetId; the private-flavor JSON only references the asset by
-  id (valid for same-deck paste).
-- Cut = copy + delete the source; the clipboard contents are identical.
+- Cut = copy + delete the source, as one undo step; the clipboard contents are
+  identical, and nothing is deleted when the copy fails (#233).
 
 ### Internal references (links, sync groups)
 
@@ -132,9 +119,9 @@ the full element(s) *plus* their link/sync metadata, so paste can re-resolve:
   source exists but is not synced, the paste is a new element linked to it
   (`linkElements`, shared `linkId`). If the source is gone, or the target slide
   already shows the element, it is an independent copy.
-- **Cross-deck** → independent copy; asset-bearing elements carry their asset so
-  the bytes travel (embedded, or via the existing asset-copy path) and refs
-  don't dangle. The clip records the copying window's paste identity as
+- **Cross-deck** → independent copy; every asset the copy uses travels in the
+  blob and is stored in the target deck once, by content hash, so refs don't
+  dangle. The clip records the copying window's paste identity as
   `fromDeck` (`getPasteIdentity`). It is renewed on open, close and Save As and is
   never saved, so paste can tell another deck, or the other copy of a Save As
   (which shares the ids and the `deckToken`), from this one.
@@ -146,11 +133,12 @@ the full element(s) *plus* their link/sync metadata, so paste can re-resolve:
 
 Decided by **cursor/focus state**, then clipboard flavors:
 
-1. **Text caret active** (editing a text box) → insert **inline** into the text
+1. **A slide copy** → insert a new **slide** after the current one, wherever the
+   paste lands. While a text box is being edited, the typing is committed first
+   as its own undo step, and undo returns to the box with the caret in place.
+2. **Text caret active** (editing a text box) → insert **inline** into the text
    (the contentEditable path). Eigendeck-marked HTML is trusted (allowlist);
    foreign HTML falls back to `text/plain`.
-2. **Slide sidebar focused** + clipboard carries a **slide** flavor → insert a
-   new **slide** after the selection.
 3. **Canvas** (no caret) → read the private flavor first:
    - elements flavor → paste **objects** onto the current slide (with reference
      resolution above);
@@ -183,17 +171,16 @@ authorable inline styles preserved.
 
 ### Paste modes / commands
 
-Three levels, because a text element deliberately can't hold everything:
+Two commands, because a text element deliberately can't hold everything:
 
 | Command | Result |
 |---|---|
 | **Paste** (⌘V) | Smart default. Best-fit into a **text element**, normalized to the deck: preset font/size, theme color (external whole-string color stripped), authorable inline styles kept. |
-| **Paste and Keep Style** (⌘⇧V, + Edit menu) | Same text element, but **keep the source's authorable styling we can represent** — including a whole-string color. (Font/size still can't be held by a text element.) |
 | **Paste as…** (Edit menu, explicit) | A **Paste-Special chooser** — the manual override for when the smart default picks the wrong representation. |
 
-`Paste and Match Style` semantics are **inverted** from the platform norm here:
-default *is* match-destination (styling is element-type-driven), and ⌘⇧V is the
-*preserve-source* backup — appropriate for a theme-driven app.
+The default *is* match-destination (styling is element-type-driven), the inverse
+of the platform norm, which suits a theme-driven app. A "Paste and Keep Style" on
+⌘⇧V was planned and never built; ⌘⇧V does nothing.
 
 **Paste as…** opens a small modal listing the representations *actually present*
 on the clipboard (never a fixed list — only the flavors this clipboard carries),
@@ -243,14 +230,14 @@ lists + representative bodies), exercised by `src/lib/clipboardInterop.test.ts`.
 
 | Source | Key flavors (macOS) | Body shape | Paste branch |
 | --- | --- | --- | --- |
-| **Eigendeck** element/slide | `public.html` (+ marker), `public.utf8-plain-text` | `data-eigendeck-copy` + base64 JSON | **internal** (objects/slide) |
+| **Eigendeck** element/slide | `dev.eigendeck.clip.v1`, `dev.eigendeck.clip-assets.v1`, a picture, plain text | private envelope + asset blob | **internal** (objects/slide) |
 | **Word** — styled sentence | `public.html`, `public.rtf`, plain | `<p><span…>` wrapped run | **text** |
 | **Word / Excel / Numbers / Sheets** — a table or cell range | `public.html` (+ rtf / `com.apple.iwork.*`), plain | `<table>…</table>` | **image** (screenshot) |
 | **Google Docs** | `public.html`, plain, `org.chromium.web-custom-data` | `<b docs-internal-guid style=font-weight:normal>` styled run | **text** |
 | **Google Slides** (copied graphic, #158) | `public.html`, plain, chromium custom | `<b docs-internal-guid><img src=data:…>` — **no image on the clipboard** | **image** (extract data-URL) |
 | **Keynote** — text | `com.apple.iwork.keynote.key`, `public.rtf`, plain | (no useful html) | **text** (from rtf/plain) |
 | **Browser** — rich selection | `public.html`, plain, `com.apple.webarchive` | `<span>`/`<a>`/`<strong>` | **text** |
-| **Browser** — selection with an http `<img>` | `public.html`, plain | `<p>…<img src=https…></p>` | **image** (screenshot) |
+| **Browser** — selection with an http `<img>` | `public.html`, plain | `<p>…<img src=https…></p>` | **text** (the image is not fetched) |
 | **TextEdit (plain) / terminal / VS Code** | `public.utf8-plain-text` (± chromium) | none | **text** (from plain) |
 
 Notes: a single spreadsheet cell still screenshots (it arrives as a 1×1
@@ -271,8 +258,8 @@ pastes the COPIED slide as a new, independent slide after the current one
 (`store.pasteSlide` — fresh slide + element ids, no sync/link, standalone); an
 **elements** clip pastes objects onto the current slide. This replaced the
 interim "⌘V on a slide → duplicate the *current* slide". Cross-deck, the slide's
-structure pastes but assets not present in the target deck come in broken (the
-clip carries JSON, not bytes — the asset-bytes-on-the-clipboard work is #167).
+assets come along in the blob (#217). ⌘D on a slide needs the slide list to have
+focus; on the canvas it duplicates the selected elements.
 
 ## Implementation stages
 
@@ -296,8 +283,11 @@ clip carries JSON, not bytes — the asset-bytes-on-the-clipboard work is #167).
 5. **⌘D duplicate bypasses the clipboard** — DONE (element / multi / slide,
    direct store actions). **⌘V slide-paste** now pastes the COPIED slide as a new
    independent slide (`store.pasteSlide`), not a duplicate of the current — DONE.
-   Remaining: carrying asset bytes so a cross-deck slide/multi paste isn't broken
-   (#167).
+6. **Native clipboard** (#217) — DONE. Private formats written by Rust with
+   every asset's bytes, so a cross-deck slide or multi-element paste brings its
+   files (#167); Cut; slide paste while editing text; the source deck's math
+   macros offered on paste; Option-drag copies in the slide list; dragging slides
+   into another deck window.
 
 ## Testing
 
@@ -313,8 +303,9 @@ clip carries JSON, not bytes — the asset-bytes-on-the-clipboard work is #167).
   `e2e/fixtures/clipboard-corpus/corpus.json`): each real app payload
   (Word/Docs/Slides/Sheets/Keynote/browsers/internal) lands in the right paste
   branch — mirrors the `SlideEditor.handlePaste` ladder; keep in sync.
-- **Unit**: the private-flavor codec (encode element/slide JSON → `text/html` →
-  decode); the styling normalizer (font/size dropped, external whole-string
+- **Unit**: the Rust clip format, import rules and commands (`clipfmt`,
+  `clipimport`, `clipcmd`, `slidedrag` tests); the legacy `text/html` codec,
+  still read on paste; the styling normalizer (font/size dropped, external whole-string
   color stripped, sub-range color + bold kept, internal color preserved).
 - **e2e** (real app, via the eigendeck-e2e rig): copy element → canvas paste =
   object; copy partial text → canvas paste = new text box; copy element →

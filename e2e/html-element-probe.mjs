@@ -5,6 +5,7 @@
 // edit path — untestable in jsdom), (4) HTML export emits a locked sandboxed
 // iframe. Screenshots the editor for eyeballing.
 import { writeFileSync, mkdirSync } from 'node:fs';
+import { nativeCopy, nativePaste, readEnvelope, writeForeignText } from './_clip.mjs';
 const BASE = 'http://127.0.0.1:4444', APP = process.env.E2E_APP, DECK = process.env.E2E_DECK;
 const OUT = process.env.PROBE_OUT || 'gitignore/html-element-e2e';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -69,24 +70,16 @@ else {
 }
 
 // (5) Copy/paste: select the element, fire the real 'copy' EVENT (handleCopy
-// writes the private Eigendeck flavor to clipboardData — the old keydown/
-// clipboardRef path was retired), then paste that html → a SECOND html element
-// with the same markup + background and a fresh id.
+// writes Eigendeck's private format to the native clipboard through Rust), then
+// paste → a SECOND html element with the same markup + background and a fresh id.
 const nHtml = () => exec(sid, "return window.__eigendeck.store.getState().presentation.slides[0].elements.filter(e=>e.type==='html').length");
-const copyCapture = () => exec(sid, `
-  const dt=new DataTransfer();
-  document.body.dispatchEvent(new ClipboardEvent('copy',{clipboardData:dt,bubbles:true,cancelable:true}));
-  return dt.getData('text/html');`);
-const pasteHtml = (h) => exec(sid, `
-  const dt=new DataTransfer(); dt.setData('text/html', ${JSON.stringify(h)});
-  document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));`);
 const before = await nHtml();
 await exec(sid, "window.__eigendeck.store.getState().selectObject({type:'element',id:'raw'});");
 await sleep(150);
-const rawCopyHtml = await copyCapture();
-if (!/data-eigendeck-json=/.test(rawCopyHtml || '')) problems.push('html copy wrote no private flavor');
+const rawEnv = await nativeCopy(exec, sid).catch((e) => { problems.push(`html copy: ${e}`); return null; });
+if (rawEnv && rawEnv.payload?.elements?.[0]?.id !== 'raw') problems.push('html copy wrote the wrong element');
 await sleep(100);
-await pasteHtml(rawCopyHtml);
+await nativePaste(exec, sid);
 await sleep(400);
 const cp = JSON.parse(await exec(sid, `
   const els = window.__eigendeck.store.getState().presentation.slides[0].elements.filter(e=>e.type==='html');
@@ -103,24 +96,22 @@ if (!cp.sameHtml) problems.push('paste did not preserve the html markup');
 if (!cp.sameBg) problems.push('paste did not preserve the background');
 if (!cp.freshId) problems.push('paste did not assign a fresh id');
 
-// (6) Cut: the DraggableBox context menu's Cut = copy + delete. Select the copy,
-// dispatch Cmd+C then delete it, and confirm we're back to one — and can paste it.
+// (6) Cut: select the copy and fire the real 'cut' EVENT (Edit > Cut). The copy
+// lands on the native clipboard, then the element is deleted (#233); pasting
+// brings it back.
 await exec(sid, `
   const copy = window.__eigendeck.store.getState().presentation.slides[0].elements.find(e=>e.type==='html'&&e.id!=='raw');
   const s = window.__eigendeck.store.getState();
   s.selectObject({type:'element',id:copy.id});
 `);
-await sleep(150);
-const cutHtml = await copyCapture();   // copy the selected copy, then delete it
-await sleep(100);
-await exec(sid, `
-  const copy = window.__eigendeck.store.getState().presentation.slides[0].elements.find(e=>e.type==='html'&&e.id!=='raw');
-  window.__eigendeck.store.getState().deleteElement(copy.id);
-`);
-await sleep(200);
-const afterCut = await nHtml();
-if (afterCut !== before) problems.push(`cut: expected ${before} html elements after delete, got ${afterCut}`);
-await pasteHtml(cutHtml);
+await sleep(300);   // past the undo debounce, so the cut is its own step
+await writeForeignText(exec, sid, 'e2e-before-cut');
+await exec(sid, "document.body.dispatchEvent(new ClipboardEvent('cut',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}));");
+let afterCut = before + 1, cutEnv = null;
+for (let i = 0; i < 30 && (afterCut !== before || !cutEnv); i++) { await sleep(200); afterCut = await nHtml(); cutEnv = await readEnvelope(exec, sid); }
+if (afterCut !== before) problems.push(`cut: expected ${before} html elements after the cut, got ${afterCut}`);
+if (!cutEnv) problems.push('cut: nothing reached the native clipboard');
+await nativePaste(exec, sid);
 await sleep(400);
 const afterRepaste = await nHtml();
 if (afterRepaste !== before + 1) problems.push(`cut→paste: expected ${before + 1} after re-paste, got ${afterRepaste}`);

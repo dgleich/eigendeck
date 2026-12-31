@@ -346,3 +346,42 @@ marking a copy as private (if offered) keeps it out of history.
 Run a second Eigendeck (another version, or the same app launched from a different folder)
 while the first has a deck open, and open the same deck in it. The second must not write to
 a deck the first has open.
+
+## Native clipboard (#217, branch feat/native-clipboard)
+
+The scenarios workflow runs the copy, paste, paste-while-editing and drag scenarios on a
+macOS runner through the test MCP server. These cases need a person, or the Mac agent
+with computer use, because they depend on a real mouse, the real menu, or other apps.
+
+### MW-56. A real mouse drag of a slide into another deck
+With decks A and B side by side, drag a slide from A's slide list onto B's slide list.
+While the pointer is over B's list, a blue line shows where the slide will land; release
+puts it there, with its images, and A keeps its slide. Release over B's canvas, over the
+desktop, or back over A: nothing is added anywhere. Repeat with B partly covering A.
+
+### MW-57. Option-drag in the slide list
+Drag a slide with Option held at the drop: the cursor shows a copy and the slide is copied
+to the drop point. Release Option before dropping: the slide moves instead. The deck's file
+does not grow.
+
+### MW-58. Cut, Copy and Paste from the menu, the keyboard and the right-click menu
+Edit > Cut, ⌘X and right-click Cut each remove the selected element and put it on the
+clipboard, and paste brings it back; one ⌘Z undoes a cut. Right-click Paste with another
+app's text on the clipboard opens Paste as….
+
+### MW-59. A slide pasted while editing text
+Copy a slide, double-click a text box, type a word, and paste with ⌘V and with Edit > Paste.
+The slide goes in after the current one and the window moves to it. ⌘Z (and Edit > Undo)
+returns to the text box with the caret where it was; ⌘Z again removes the typed word.
+
+### MW-60. What other apps receive
+Copy an SVG image, a PDF image, a text box with math, a multi-selection and a slide, and
+paste each into Keynote, Pages, Mail, Preview (New from Clipboard) and TextEdit. Each gets
+the element's own image, or a picture, or its text. Then copy in Safari and paste into
+Eigendeck: Safari's content arrives, never the earlier Eigendeck copy.
+
+### MW-61. Math macros from another deck
+Copy a text box whose math uses `\R` from a deck that defines it, and paste it into a deck
+that does not. A note offers to add the definition; Add makes the math render. Paste into
+a deck that defines `\R` differently: the math keeps that deck's definition and a note says
+so.

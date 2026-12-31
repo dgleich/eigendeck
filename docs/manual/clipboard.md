@@ -14,12 +14,12 @@ What a paste does depends on **where** you paste and **what's on the clipboard**
 - **A file copied in Finder / Explorer / Files** (select an image, SVG, or PDF
   file in the file manager and copy it) → inserted from the file's bytes, exactly
   like dragging the file onto the slide.
-- **Rich HTML** with no image on the clipboard — a **Google Sheets / Excel
-  range, a Google Docs or Word selection, a chunk of a web page** → Eigendeck
-  renders that HTML **in your deck's font** and drops it in as a **picture**
-  (see below). This is how you get a spreadsheet table onto a slide.
-- Otherwise (plain text only) → nothing is added to the canvas; paste into a
-  text box instead.
+- **A table, a code block, math, or an embedded picture in HTML**, with no image
+  on the clipboard, such as a **Google Sheets or Excel range** → Eigendeck renders
+  that HTML **in your deck's font** and drops it in as a **picture** (see below).
+  This is how you get a spreadsheet table onto a slide.
+- **Text**, including other formatted text from Docs, Word or a web page → a new
+  text box holding the text.
 
 **Pasting into a text box** (double-click to edit first) inserts **text**.
 Formatting from outside Eigendeck is dropped — you get clean plain text in the
@@ -28,11 +28,45 @@ selection inside another text box keeps its bold/italic/super-/subscript/color).
 
 Copying and pasting **whole elements** (select, ⌘C, ⌘V) duplicates them; across
 slides this is also how you set up animations — see
-[Sync and link](sync-and-link.md).
+[Sync and link](sync-and-link.md). **Cut** (⌘X, or Cut in the right-click menu)
+copies the selection and then removes it, as one undo step; if the copy fails,
+nothing is removed.
+
+## Copying between decks and to other apps
+
+A copy in Eigendeck goes to the system clipboard with everything it needs. Paste it
+into **another deck** and its images, PDFs, videos, demos and notebook files come
+along and are stored in that deck, once, however many times you paste. Paste it
+into **its own deck** and nothing new is stored. If the deck it came from is closed
+and the copy was too large to carry its files, a note says how many could not be
+brought over.
+
+Pasted slides take on the target deck's theme, fonts, footer and numbering. When
+pasted math uses macros that the source deck defines in its math preamble and the
+target does not, a note offers to add them; if the target already defines a macro
+differently, it keeps its own and the note says so.
+
+Other apps get a **picture** of what you copied, its **plain text**, and for a text
+box its formatted **HTML**. A copied image goes out as itself: a PNG, an SVG, or a
+PDF with a PNG beside it. If you copy something in another app afterwards, the next
+paste takes that, never the older Eigendeck copy.
+
+**Pasting a slide while editing a text box** adds the slide after the current one
+and moves to it, instead of pasting into the box. ⌘Z removes the slide and puts you
+back in the text box where you were; ⌘Z again takes back what you had typed.
+
+## Dragging slides
+
+In the slide list, drag a slide to move it. Hold **Option** (Ctrl on Windows and
+Linux) when you drop to **copy** it there instead; the copy is an independent slide
+that uses the same images, so nothing new is stored. Drag a slide out of one deck's
+window onto **another deck's slide list** to copy it into that deck at the spot
+you drop it; its files come along as with a paste.
 
 ## HTML pastes become a picture
 
-When you paste a table or other formatted HTML onto the canvas, Eigendeck:
+When you paste a table, a code block, math or a picture in HTML onto the canvas,
+Eigendeck:
 
 1. lays the HTML out in your **deck body font** (so it looks on-brand, not like
    whatever font the source used), then

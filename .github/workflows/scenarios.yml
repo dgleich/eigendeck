@@ -1,0 +1,107 @@
+name: Clipboard scenarios
+
+# Drives the real debug app through the test MCP server (src-tauri/src/testmcp.rs)
+# on Linux and macOS, with the same scenarios (e2e/scenarios/*.scn.mjs), and runs
+# the Rust tests on macOS, where the NSPasteboard code compiles. Part of the native
+# clipboard work (#217); see docs/superpowers/plans/2026-12-16-native-clipboard.md.
+
+on:
+  push:
+    branches: [feat/native-clipboard]
+  workflow_dispatch:
+
+jobs:
+  scenarios:
+    name: Scenarios (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            label: linux
+          - os: macos-latest
+            label: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: 'npm'
+
+      - name: Install Linux dependencies
+        if: matrix.label == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb xclip
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fonts and MathJax
+        run: npm run setup
+
+      - name: Build the debug app and CLI
+        working-directory: src-tauri
+        run: cargo build --bin eigendeck --bin eigendeck-cli
+
+      - name: Build the frontend with the test seam
+        run: VITE_EIGENDECK_SEAM=1 npm run build
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --lib -- --test-threads=1
+
+      - name: Scenarios (Linux, under xvfb)
+        if: matrix.label == 'linux'
+        run: xvfb-run -a -s "-screen 0 1280x900x24" node e2e/scenarios/run.mjs
+        env:
+          EIGENDECK_APP: src-tauri/target/debug/eigendeck
+
+      - name: Scenarios (macOS)
+        if: matrix.label == 'macos'
+        run: node e2e/scenarios/run.mjs
+        env:
+          EIGENDECK_APP: src-tauri/target/debug/eigendeck
+
+      - name: Screenshot on failure (macOS)
+        if: failure() && matrix.label == 'macos'
+        run: screencapture -x scenarios-failure.png || true
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenarios-${{ matrix.label }}
+          path: |
+            scenarios-failure.png
+          if-no-files-found: ignore
+
+  check-windows:
+    # The Windows clipboard backend (src-tauri/src/nativeclip.rs) cannot compile on
+    # Linux or macOS; check it here until a Windows runner runs the scenarios.
+    name: Windows clipboard compiles
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - name: Cargo clippy
+        working-directory: src-tauri
+        run: cargo clippy -- -D warnings

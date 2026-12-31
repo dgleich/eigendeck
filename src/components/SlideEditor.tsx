@@ -14,7 +14,6 @@ import { getSlideNumber, createTextElement } from '../types/presentation';
 import { showFooter, footerFontFamily } from '../lib/footer.mjs';
 import { resolveTheme } from '../lib/themes';
 import { detectAssetKind } from '../lib/assetCache';
-import { hasFreshInternalAsset } from '../lib/elementClipboard';
 import { hasEigendeckMarker } from '../lib/clipboard';
 import { handleSvgExternalRefs, invalidateRenderedAsset } from '../lib/assetRenderer';
 import type { SlideElement } from '../types/presentation';
@@ -242,12 +241,6 @@ export function SlideEditor() {
       // misses → double paste (new element + caret text). See editableTarget.ts.
       if (eventInTextEditor(e)) return;
 
-      // If a FRESH eigendeck asset is on the internal clip, the App-level paste
-      // handler restores it (with attributes, into this deck). Defer so we don't
-      // ALSO paste the system-clipboard copy of it — that was the double-paste.
-      // (Staleness-checked in Rust, so a foreign image still falls through here.)
-      if (await hasFreshInternalAsset()) return;
-
       const T_PASTE = performance.now();
       plog('paste-handler started');
 
@@ -267,12 +260,19 @@ export function SlideEditor() {
         || e.clipboardData?.getData('text/x-moz-url') || '';
       const gnomeFilesEarly = e.clipboardData?.getData('x-special/gnome-copied-files') || '';
 
-      // PRIVATE Eigendeck flavor FIRST (read private-first, per
-      // docs/copy-and-paste.md): an internal element/slide/multi copy round-trips
-      // with full fidelity straight from the OS clipboard — no separate buffer to
-      // desync. Cross-platform: clipboardData carries it on Linux/Windows; on
-      // macOS clipboardData is empty for a canvas paste, so also read the native
-      // pasteboard's public.html. Wins over images/text below.
+      // An Eigendeck copy FIRST (read private-first, docs/copy-and-paste.md): the
+      // native clipboard's private formats carry the copied slides or elements and
+      // every asset they use (#217), so a copy round-trips with full fidelity into
+      // this deck or another. Wins over images and text below.
+      {
+        e.preventDefault();
+        const { pasteFromClipboard } = await import('../lib/clipCopy');
+        if (await pasteFromClipboard()) {
+          plog('pasted an Eigendeck copy from the native clipboard');
+          return;
+        }
+      }
+      // A copy from an older Eigendeck carried the clip in text/html instead.
       {
         let clip = decodeClipHtml(htmlEarly);
         if (!clip) {
@@ -787,7 +787,7 @@ export function SlideEditor() {
       { separator: true },
       { label: 'Add Arrow', onClick: () => store.addElement({ id: crypto.randomUUID(), type: 'arrow', x1: 400, y1: 400, x2: 800, y2: 400, position: { x: 0, y: 0, width: 0, height: 0 }, color: '#2563eb', strokeWidth: 4, headSize: 16 }) },
       { separator: true },
-      { label: 'Paste', shortcut: '\u2318V', onClick: () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', metaKey: true })) },
+      { label: 'Paste', shortcut: '\u2318V', onClick: () => { void import('../lib/clipCopy').then((m) => m.pasteOrPasteAs()); } },
       { label: 'Paste as\u2026', onClick: () => window.dispatchEvent(new CustomEvent('eigendeck:open-paste-as')) },
       { separator: true },
       { label: 'Slide Properties', onClick: () => {

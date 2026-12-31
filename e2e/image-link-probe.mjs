@@ -1,7 +1,8 @@
-// Copy/paste redesign e2e: copying an IMAGE element and pasting onto another
-// slide must (a) paste the image and (b) create the cross-slide animation LINK —
-// the case that regressed because arboard's image write clobbers the html
-// private flavor, so the link metadata now rides in the Rust asset payload.
+// Copying an IMAGE element and pasting onto another slide must (a) paste the
+// image, reusing the same asset (a same-deck paste stores nothing new), and
+// (b) create the cross-slide animation LINK (G4). The copy goes through the
+// native clipboard: one write carries the clip, the image bytes and a PNG.
+import { nativeCopy, nativePaste } from './_clip.mjs';
 const BASE = 'http://127.0.0.1:4444', APP = process.env.E2E_APP, DECK = process.env.E2E_DECK;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function post(p, b) { const r = await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); const t = await r.text(); try { return JSON.parse(t) } catch { return t } }
@@ -18,22 +19,22 @@ const elsOn = async (i) => exec(sid, `return (window.__eigendeck.store.getState(
 // select the image on slide 0 and fire a real copy event
 await exec(sid, `window.__eigendeck.store.getState().selectSlide(0);`);
 await exec(sid, `window.__eigendeck.store.getState().selectObject({type:'element',id:'img0'});`);
-await exec(sid, `document.body.dispatchEvent(new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));`);
-// copyAssetElement is async (arboard + Rust internal clip) — wait for it to land
-let clipReady = false;
-for (let i = 0; i < 20; i++) { await sleep(300); if (await exec(sid, `return (await window.__TAURI__.core.invoke('clip_peek_internal'))?.has_bytes === true`)) { clipReady = true; break; } }
-if (!clipReady) fail('asset never reached the internal clip after copy');
-console.log('  image copy → asset bytes on the internal clip');
+const srcAsset = (await elsOn(0)).find(e => e.id === 'img0')?.assetId;
+const env = await nativeCopy(exec, sid).catch((e) => fail(String(e)));
+if (!(env.assets || []).some(a => a.id === srcAsset && a.hash)) fail(`copy did not list the image asset: ${JSON.stringify(env.assets)}`);
+if (!(env.blobBytes > 0)) fail('copy carried no asset bytes');
+console.log('  image copy → the clip and the image bytes on the native clipboard');
 
-// paste onto slide 1 (empty clipboardData — the image is in the Rust clip)
+// paste onto slide 1 (empty clipboardData — Eigendeck reads the native clipboard)
 await exec(sid, `window.__eigendeck.store.getState().selectSlide(1); window.__eigendeck.store.getState().selectObject({type:'slide'});`);
 let base = (await elsOn(1)).length;
-await exec(sid, `document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));`);
+await nativePaste(exec, sid);
 let els1;
 for (let i = 0; i < 25; i++) { els1 = await elsOn(1); if (els1.length > base) break; await sleep(300); }
 if (els1.length !== base + 1) fail(`image paste: expected ${base + 1} els on slide 1, got ${els1.length}`);
 const pasted = els1[els1.length - 1];
 if (pasted.type !== 'image') fail(`pasted element is ${pasted.type}, expected image`);
+if (pasted.assetId !== srcAsset) fail(`same-deck paste stored a new asset: ${pasted.assetId} != ${srcAsset}`);
 console.log('  image pasted onto slide 1');
 
 // the cross-slide paste must have created a link (shared linkId with img0)

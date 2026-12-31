@@ -30,11 +30,17 @@ const cur=()=>st().presentation.slides[st().currentSlideIndex];
 const el=(i)=>cur().elements[i];
 const key=(k,shift)=>document.body.dispatchEvent(new KeyboardEvent('keydown',{key:k,ctrlKey:true,shiftKey:!!shift,bubbles:true,cancelable:true}));
 const undo=()=>key('z'); const redo=()=>key('z',true);
-async function copyEl(i){ st().selectObject({type:'element',id:el(i).id}); await tick(); const d=new DataTransfer();
-  document.body.dispatchEvent(new ClipboardEvent('copy',{clipboardData:d,bubbles:true,cancelable:true}));
-  const h=d.getData('text/html'); if(!/data-eigendeck-json=/.test(h||'')) throw new Error('copy wrote no private flavor'); return h; }
-async function paste(h){ st().selectObject({type:'slide'}); await tick(); const d=new DataTransfer(); d.setData('text/html',h);
-  document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true})); await tick(300); }
+// Copy and paste go through the native clipboard (#217): mark it with foreign text,
+// fire the copy event, wait for Eigendeck's copy to land; a paste reads it back.
+// Every scenario pastes its most recent copy, so paste() needs no argument.
+const inv=(c,a)=>window.__TAURI_INTERNALS__.invoke(c,a||{});
+async function copyEl(i){ const id=el(i).id; st().selectObject({type:'element',id}); await tick();
+  await inv('clip_debug_write_text',{text:'synchunt-mark'});
+  document.body.dispatchEvent(new ClipboardEvent('copy',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}));
+  for(let k=0;k<50;k++){ const env=await inv('clip_debug_envelope'); if(env){ if(env.payload?.elements?.[0]?.id!==id) throw new Error('copy wrote the wrong clip'); return env; } await tick(100); }
+  throw new Error('copy never reached the native clipboard'); }
+async function paste(_h){ st().selectObject({type:'slide'}); await tick();
+  document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true})); await tick(600); }
 const snap=()=>JSON.parse(JSON.stringify(st().presentation.slides.map(sl=>({id:sl.id,elements:sl.elements}))));
 const newText=(id,x)=>({id,type:'text',preset:'textbox',html:'<div>'+id+'</div>',verticalAlign:'top',position:{x,y:100,width:300,height:100}});
 `;

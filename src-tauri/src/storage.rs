@@ -573,7 +573,7 @@ fn no_deck(deck: &DeckKey) -> String {
 
 /// Run a closure with a deck's database connection. The map lock is held for the
 /// whole closure, so a deck cannot be closed or replaced while a call is using it.
-fn with_deck<F, T>(deck: &DeckKey, f: F) -> Result<T, String>
+pub(crate) fn with_deck<F, T>(deck: &DeckKey, f: F) -> Result<T, String>
 where
     F: FnOnce(&Connection) -> SqlResult<T>,
 {
@@ -1129,7 +1129,10 @@ fn restore_assets(tx: &rusqlite::Transaction, assets: &[Value], ts: &str) -> Res
             .decode(b64)
             .map_err(|e| format!("assets[{i}] ({asset_id}): invalid base64 data: {e}"))?;
         let path = a.get("path").and_then(|v| v.as_str());
-        let hash = a.get("hash").and_then(|v| v.as_str());
+        // The hash always comes from the bytes, never the JSON (#234): paste
+        // de-duplication matches on it, and a missing or wrong hash would make it
+        // store duplicate copies.
+        let hash = sha256_hex(&data);
         let external_path = a.get("externalPath").and_then(|v| v.as_str());
         let external_mtime = a.get("externalMtime").and_then(|v| v.as_str());
         let auto_reload = a.get("autoReload").and_then(|v| v.as_str());
@@ -2520,7 +2523,7 @@ pub fn db_free_element_in(deck: &DeckKey, slide_id: String, element_id: String, 
 /// same bytes already exists, reuse its asset_id instead of inserting a copy.
 /// Used by paste so pasting the same image N times doesn't store N copies —
 /// multiple elements just share one asset (the correct model). Not a Tauri
-/// command (called from Rust, e.g. clip_paste_asset).
+/// command (called from Rust).
 pub fn store_asset_deduped(deck: &DeckKey, path: String, data: Vec<u8>, mime_type: String) -> Result<String, String> {
     let hash = sha256_hex(&data);
     let existing: Option<String> = with_deck(deck, |conn| {
@@ -3620,6 +3623,36 @@ mod tests {
         assert!(check_not_open_elsewhere(&owner, p).is_ok(), "a deck may save over its own file");
         close_db(&owner).unwrap();
         assert!(check_not_open_elsewhere(&other, p).is_ok(), "once closed, the file is free");
+    }
+
+    /// #234: an imported asset gets the hash of its bytes, whatever the JSON said,
+    /// so paste de-duplication finds it.
+    #[test]
+    fn imported_assets_are_hashed_from_their_bytes() {
+        use base64::Engine;
+        let deck = DeckKey("deck-import-hash".into());
+        open_memory_db(&deck).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nfake".to_vec();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let json = serde_json::json!({
+            "title": "t", "config": {}, "slides": [{ "id": "s1", "elements": [] }],
+            "assets": [
+                { "assetId": "nohash", "mime": "image/png", "path": "a.png", "data": b64 },
+                { "assetId": "wronghash", "mime": "image/png", "path": "b.png", "data": b64, "hash": "0000" },
+            ],
+        }).to_string();
+        db_import_json_in(&deck, json).unwrap();
+        let want = sha256_hex(&png);
+        let hashes: Vec<(String, Option<String>)> = with_deck(&deck, |c| {
+            let mut st = c.prepare("SELECT asset_id, hash FROM assets WHERE valid_to IS NULL ORDER BY asset_id")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        }).unwrap();
+        assert_eq!(hashes, vec![("nohash".into(), Some(want.clone())), ("wronghash".into(), Some(want.clone()))]);
+        // And a paste of the same bytes reuses one of them instead of storing a copy.
+        let reused = store_asset_deduped(&deck, "c.png".into(), png, "image/png".into()).unwrap();
+        assert!(reused == "nohash" || reused == "wronghash", "{reused}");
+        close_db(&deck).unwrap();
     }
 
     /// A deck window whose next open fails keeps its current deck: still open,

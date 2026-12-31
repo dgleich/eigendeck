@@ -73,6 +73,7 @@ MANIFEST=(
   "multiwindow-security-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK; cp \$ROOT/examples/graph-explorer.eigendeck \$DECKDIR/b.eigendeck"   # #36 one Security window per deck, titled with its deck (MW-15)
   "multiwindow-new-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK"   # #231 New Project opens a new window unless this window may be replaced
   "menu-undo-probe.mjs|a.eigendeck||cp \$ROOT/examples/intro-slide.eigendeck \$DECK"   # #228 Edit > Undo and Redo act on the typing or the deck, like other apps
+  "multiwindow-paste-probe.mjs|imglink.eigendeck||import_json $EXFIX/image-link-deck.json; \"$CLI\" \$DECKDIR/b.eigendeck import json $EXFIX/caret-paste-deck.json >/dev/null"   # native clipboard: pin cross-window image bytes (CP-21) and independent copies (CP-48)
   "typeset-math-probe.mjs|typeset-math.eigendeck||import_json \$ROOT/e2e/fixtures/typeset-math-deck.json"   # #208 Typeset math setting + \\$ escape: editor, inspector, present, export
   # #134 present-mode VISUAL check via the in-app seam capture (captureElement),
   # NOT WebDriver /screenshot which hangs in headless present. Asserts non-blank pixels.
@@ -123,6 +124,14 @@ MANIFEST=(
   "demo-copypaste-probe.mjs|dcp.eigendeck||import_json $EXFIX/internal-paste-deck.json"   # #188 demo copy->paste->render logic (NOT the keyboard/iframe-focus path)
   "image-link-probe.mjs|imglink.eigendeck||import_json $EXFIX/image-link-deck.json"   # copy/paste redesign: image copy -> paste + cross-slide link
   "caret-double-paste-probe.mjs|caret-paste.eigendeck||import_json $EXFIX/caret-paste-deck.json"   # editing + paste must NOT create a canvas element (double-paste guard)
+  "paste-regression-probe.mjs|imglink.eigendeck|E2E_MODE=image|import_json $EXFIX/image-link-deck.json"   # native clipboard: pin same-deck image paste (CP-19) and multi Cmd+D (CP-41)
+  "context-menu-clipboard-probe.mjs|ctxclip.eigendeck||import_json $EXFIX/internal-paste-deck.json"   # native clipboard: right-click Cut, Copy and Paste use the real clipboard (#233)
+  "paste-slide-while-editing-probe.mjs|pwe.eigendeck||import_json $EXFIX/internal-paste-deck.json"   # native clipboard: a slide pasted while editing text, and undo back into the box
+  "slide-drag-copy-probe.mjs|slidedrag.eigendeck||import_json $EXFIX/slide-drag-deck.json"   # Option-drag copies a slide; a plain drag reorders (CP-47)
+  "slide-drag-between-decks-probe.mjs|slidedrag.eigendeck||import_json $EXFIX/slide-drag-deck.json; \"$CLI\" \$DECKDIR/b.eigendeck import json $EXFIX/caret-paste-deck.json >/dev/null"   # dragging a slide into another deck window brings its assets
+  "preamble-thumbnail-probe.mjs|pthumb.eigendeck||import_json $EXFIX/preamble-thumb-deck.json"   # #236 a preamble change re-renders the slide list thumbnails
+  "testmcp-smoke-probe.mjs|imglink.eigendeck|EIGENDECK_TEST_MCP=47911:e2etoken-abcdef|import_json $EXFIX/image-link-deck.json"   # the debug-only test MCP server answers in the real app
+  "paste-regression-probe.mjs|caret-paste.eigendeck|E2E_MODE=text|import_json $EXFIX/caret-paste-deck.json"   # native clipboard: pin paste at the caret (CP-36) and Cmd+Shift+V (CP-40)
   "styling-roundtrip.mjs|empty.eigendeck||$EMPTY"
   "sync-badge-reopen-probe.mjs|empty.eigendeck||$EMPTY"
 
